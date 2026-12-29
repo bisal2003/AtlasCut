@@ -4,7 +4,6 @@ Independent, local-first travel map video editor built with React, TypeScript, V
 
 ## Live Deployment
 
-- **Zoho Catalyst AppSail**: https://travelstudio-50049625545.development.catalystappsail.in
 - **Security Architecture**: All external API keys (`GEMINI_API_KEY`, `MAPTILER_KEY`, `ORS_API_KEY`) stay strictly on the Node.js backend (`apps/api` / Catalyst AppSail). MapTiler vector/satellite styles, TileJSON, sprites, glyphs, and tiles are served via allowlisted same-origin proxy endpoints (`/api/map/style` and `/api/map/proxy`), so **zero API keys** are embedded in the frontend JS bundle or browser network requests.
 
 ---
