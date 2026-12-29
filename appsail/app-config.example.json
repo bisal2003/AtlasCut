@@ -1,0 +1,13 @@
+{
+  "command": "node server.mjs",
+  "build_path": ".",
+  "stack": "node20",
+  "memory": 512,
+  "env_variables": {
+    "NODE_ENV": "production",
+    "GEMINI_API_KEY": "",
+    "ORS_API_KEY": "",
+    "MAPTILER_KEY": "",
+    "GEOCODER_USER_AGENT": "AtlasCutTravelStudio/1.0"
+  }
+}

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+.env.local
+tests/e2e/artifacts/
+*.log
+appsail/app-config.json
+appsail/server.mjs
+appsail/public/
+.catalystrc
