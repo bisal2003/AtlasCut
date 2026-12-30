@@ -57,6 +57,7 @@ export function resolveMapLibreStyleUrl(
   styleId: string,
   backendTilesEnabled: boolean,
   terrain = false,
+  exaggeration = 1.5,
 ): string | null {
   if (!backendTilesEnabled) return null;
   const mt = resolveMapTilerStyleName(styleId, terrain);
@@ -65,5 +66,5 @@ export function resolveMapLibreStyleUrl(
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
       : '';
-  return `${origin}/api/map/style?styleId=${encodeURIComponent(styleId)}&terrain=${terrain ? '1' : '0'}`;
+  return `${origin}/api/map/style?styleId=${encodeURIComponent(styleId)}&terrain=${terrain ? '1' : '0'}&exaggeration=${encodeURIComponent(String(exaggeration))}`;
 }

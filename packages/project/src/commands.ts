@@ -1,4 +1,6 @@
 import {
+  AnimationPresetId,
+  applyPresetDefaults,
   createEmptyProject,
   createId,
   Leg,
@@ -205,6 +207,7 @@ export type ProjectCommand =
   | { type: 'SET_INTRO_MEDIA'; media: Media[] }
   | { type: 'SET_OUTRO_MEDIA'; media: Media[] }
   | { type: 'UPDATE_SETTINGS'; patch: Partial<Settings> }
+  | { type: 'APPLY_PRESET'; presetId: AnimationPresetId; updateLegModel?: boolean }
   | { type: 'MARK_PREVIEW_READY' }
   | { type: 'REGISTER_ASSET'; assetId: string }
   | { type: 'RESET_PROJECT'; project?: Project };
@@ -669,6 +672,15 @@ export function applyProjectCommand(
           ? revalidateMediaForRatio(project.outro, nextSettings.ratio)
           : project.outro;
       return bump({ ...project, settings: nextSettings, stops, intro, outro });
+    }
+
+    case 'APPLY_PRESET': {
+      const nextSettings = applyPresetDefaults(project.settings, cmd.presetId);
+      const nextLegs =
+        cmd.updateLegModel && cmd.presetId !== 'classic'
+          ? project.legs.map((l) => ({ ...l, modelId: 'airliner' }))
+          : project.legs;
+      return bump({ ...project, settings: nextSettings, legs: nextLegs });
     }
 
     case 'MARK_PREVIEW_READY': {

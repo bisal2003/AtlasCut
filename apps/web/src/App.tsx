@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -19,10 +19,11 @@ import { hasProAccess } from '@travel-studio/project';
 import { useEditorStore } from './store/editorStore';
 import { TEMPLATES_CATALOG } from './templates/presets';
 import { BrandMark, HomeView } from './components/HomeView';
-import { LeftStopsPanel } from './components/LeftStopsPanel';
-import { CanvasStage } from './components/CanvasStage';
-import { RightInspector } from './components/RightInspector';
-import { ActiveDialogHost } from './components/Dialogs';
+
+const LazyEditorWorkspace = React.lazy(() => import('./components/EditorWorkspace'));
+const LazyDialogHost = React.lazy(() =>
+  import('./components/Dialogs').then((m) => ({ default: m.ActiveDialogHost })),
+);
 
 type ParsedHash =
   | { view: 'home' | 'templates' | 'world' }
@@ -67,12 +68,13 @@ export function App() {
     saveError,
     themePreference,
     entitlements,
+    activeDialog,
     dispatch,
     newProject,
     flushSave,
     startPreview,
     openDialog,
-    toggleDevProUnlock,
+
   } = useEditorStore();
 
   const [hash, setHash] = useState<string>(() => window.location.hash || '#');
@@ -132,7 +134,9 @@ export function App() {
         void newProject({ templateProject: tmpl.buildProject() });
       }
     } else if (parsed.mode === 'flyover') {
-      void newProject({ mode: 'flyover' });
+      void newProject({ mode: 'flyover' }).then(() => {
+        dispatch({ type: 'APPLY_PRESET', presetId: 'satellite-flyover', updateLegModel: true });
+      });
     } else if (parsed.importTab) {
       openDialog({ type: 'import', tab: parsed.importTab });
     }
@@ -146,7 +150,11 @@ export function App() {
     return (
       <>
         <HomeView route={parsed.view} navigate={navigate} />
-        <ActiveDialogHost />
+        {activeDialog && (
+          <Suspense fallback={null}>
+            <LazyDialogHost />
+          </Suspense>
+        )}
       </>
     );
   }
@@ -264,7 +272,7 @@ export function App() {
             aria-label="Video aspect ratio"
           >
             <RatioIcon size={16} />
-            <span>{project.settings.ratio}</span>
+            <span>{project.settings.ratio==='16:9'?'Wide Landscape':project.settings.ratio==='9:16'?'Tall Portrait':'Square'} ({project.settings.ratio})</span>
             <ChevronDown size={14} />
           </button>
           {ratioMenuOpen && (
@@ -333,18 +341,18 @@ export function App() {
           onClick={() => openDialog({ type: 'export' })}
         >
           <Download size={16} />
-          <span>Export</span>
+          <span>Export video</span>
         </button>
 
         {/* Gold Pro Action */}
         <button
           type="button"
           className="btn btn-pro header-desktop-only"
-          onClick={toggleDevProUnlock}
-          title="Toggle Developer All-Unlocked Pro Mode"
+          onClick={() => openDialog({ type: 'account' })}
+          title="View workspace settings"
         >
           <Crown size={15} color="#B45309" />
-          <span>{proUnlocked ? 'Pro Active' : 'Upgrade'}</span>
+          <span>{proUnlocked ? 'Pro Active' : 'Free plan'}</span>
         </button>
 
         {/* Account */}
@@ -417,12 +425,12 @@ export function App() {
                 className="btn"
                 style={{ justifyContent: 'flex-start', border: 'none' }}
                 onClick={() => {
-                  toggleDevProUnlock();
+                  openDialog({ type: 'account' });
                   setOverflowMenuOpen(false);
                 }}
               >
                 <Crown size={15} color="#B45309" />
-                <span>{proUnlocked ? 'Pro Active' : 'Upgrade'}</span>
+                <span>{proUnlocked ? 'Pro Active' : 'Free plan'}</span>
               </button>
               <button
                 type="button"
@@ -447,19 +455,22 @@ export function App() {
         </div>
       )}
 
-      {/* 3-Column Workspace */}
-      <main className="editor-workspace">
-        <LeftStopsPanel
+      {/* 3-Column Workspace (lazy code-split) */}
+      <Suspense
+        fallback={
+          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--muted)' }}>
+            Loading 3D map workspace…
+          </div>
+        }
+      >
+        <LazyEditorWorkspace
           onStartPreview={handleStartPreview}
-          mobileOpen={mobileSheet === 'stops'}
-        />
-        <CanvasStage
+          mobileSheet={mobileSheet}
           registerThumbnailCapture={(fn) => {
             captureThumbRef.current = fn;
           }}
         />
-        <RightInspector mobileOpen={mobileSheet === 'inspector'} />
-      </main>
+      </Suspense>
 
       {/* Mobile bottom sheet quick bar (<900px) */}
       <style>{`
@@ -501,8 +512,6 @@ export function App() {
           Inspector
         </button>
       </div>
-
-      <ActiveDialogHost />
     </div>
   );
 }

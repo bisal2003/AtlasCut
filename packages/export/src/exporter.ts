@@ -8,7 +8,7 @@ import {
   Output,
   QUALITY_HIGH,
 } from 'mediabunny';
-import type { Project, Settings } from '@travel-studio/project';
+import type { Project, Point, Settings } from '@travel-studio/project';
 import {
   checkExportEntitlement,
   DEFAULT_ENTITLEMENTS,
@@ -51,6 +51,7 @@ export interface ExportRequest {
     width: number,
     height: number,
   ) => Promise<CanvasImageSource | undefined>;
+  getProjectGround?: () => ((p: Point) => { x: number; y: number } | null) | undefined;
   signal?: AbortSignal;
   onProgress?: (progress: ExportProgress) => void;
 }
@@ -265,6 +266,13 @@ export async function exportProjectToMp4(
     throw new Error('Could not initialize 2D export canvas context.');
   }
 
+const TARGET_BITRATE_MAP: Record<ExportResolution, number> = {
+  '720p': 4_000_000,
+  '1080p': 8_000_000,
+  '1440p': 14_000_000,
+  '2160p': 24_000_000,
+};
+
   const target = new BufferTarget();
   const output = new Output({
     format: new Mp4OutputFormat({ fastStart: 'in-memory' }),
@@ -273,7 +281,7 @@ export async function exportProjectToMp4(
 
   const videoSource = new CanvasSource(canvas, {
     codec: 'avc',
-    bitrate: QUALITY_HIGH,
+    bitrate: TARGET_BITRATE_MAP[resolution] ?? QUALITY_HIGH,
   });
   output.addVideoTrack(videoSource, { frameRate: fps });
 
@@ -305,6 +313,7 @@ export async function exportProjectToMp4(
       const basemapImage = req.prepareBasemap
         ? await req.prepareBasemap(timeMs, width, height)
         : undefined;
+      const projectGround = req.getProjectGround?.();
 
       renderProjectFrame(ctx, snapshot, plan, timeMs, {
         width,
@@ -313,10 +322,11 @@ export async function exportProjectToMp4(
         mediaSources: req.mediaSources,
         isMovieFrame: true,
         basemapImage,
+        projectGround,
       });
 
       await videoSource.add(timestampUs / 1_000_000, durationUs / 1_000_000, {
-        keyFrame: i % (fps * 2) === 0,
+        keyFrame: i % fps === 0,
       });
 
       if (i % 4 === 0 || i === totalFrames - 1) {

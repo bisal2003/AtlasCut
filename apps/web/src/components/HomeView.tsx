@@ -25,6 +25,7 @@ import {
   SEASONAL_ARTWORK,
   TEMPLATES_CATALOG,
 } from '../templates/presets';
+import { HomeGuidesShowcase } from './HomeGuidesShowcase';
 import { useEditorStore } from '../store/editorStore';
 import { buildProjectBackup, restoreProjectBackup } from '../db/storage';
 
@@ -148,7 +149,7 @@ export const HomeView: React.FC<{
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontWeight: 600, fontSize: 13 }}>Guest</div>
             <div style={{ fontSize: 11, color: 'var(--muted)' }}>
-              {entitlements.unlockAllInDev ? 'Dev Pro Unlocked' : 'Sign in • Free plan'}
+              {entitlements.unlockAllInDev ? 'Local • All features' : 'Free plan'}
             </div>
           </div>
           <ChevronRight size={16} color="var(--muted)" />
@@ -323,35 +324,7 @@ export const HomeView: React.FC<{
               aria-label="Seasonal featured collection"
               style={{ background: SEASONAL_ARTWORK.gradient }}
             >
-              <div style={{ maxWidth: 520 }}>
-                <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.08em', opacity: 0.85 }}>
-                  {SEASONAL_ARTWORK.eyebrow}
-                </div>
-                <h1 style={{ margin: '4px 0', fontSize: 22, fontWeight: 700 }}>
-                  {SEASONAL_ARTWORK.title}
-                </h1>
-                <p style={{ margin: 0, fontSize: 13, opacity: 0.9 }}>
-                  {SEASONAL_ARTWORK.subtitle}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => navigate(SEASONAL_ARTWORK.ctaHash)}
-                style={{
-                  background: '#FFFFFF',
-                  color: '#14532D',
-                  border: 'none',
-                  borderRadius: 999,
-                  padding: '10px 20px',
-                  fontWeight: 700,
-                  fontSize: 13,
-                  cursor: 'pointer',
-                  boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
-                  flexShrink: 0,
-                }}
-              >
-                {SEASONAL_ARTWORK.accentGlyph} {SEASONAL_ARTWORK.ctaLabel}
-              </button>
+              <button className="start-trip" onClick={() => navigate('#editor')}><Plus size={22}/>Start creating</button>
             </section>
 
             {/* Quick Actions Row: 1 double-width dark Flyover recap + 3 white quick actions */}
@@ -376,50 +349,16 @@ export const HomeView: React.FC<{
                 <div>
                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#38BDF8', fontWeight: 600 }}>
                     <Orbit size={16} />
-                    <span>FLYOVER RECAP</span>
+                    <span>2026 WRAPPED</span>
                   </div>
                   <div style={{ fontSize: 16, fontWeight: 700, marginTop: 4 }}>
-                    Annual Travel Recap
+                    2026 Travel Recap
                   </div>
                   <div style={{ fontSize: 12, color: '#CBD5E1', marginTop: 2 }}>
-                    Cinematic pitched 3D flyover across your highlights
+                    Turn your year into a 3D flyover video.
                   </div>
                 </div>
-                <ChevronRight size={20} color="#94A3B8" />
-              </button>
-
-              <button
-                type="button"
-                className="card"
-                onClick={() => navigate('#editor')}
-                style={{
-                  padding: 16,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justifyContent: 'space-between',
-                  alignItems: 'flex-start',
-                  cursor: 'pointer',
-                  textAlign: 'left',
-                }}
-              >
-                <span
-                  style={{
-                    width: 32,
-                    height: 32,
-                    borderRadius: 9,
-                    background: 'var(--selected-fill)',
-                    color: 'var(--active)',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <Plus size={18} />
-                </span>
-                <div>
-                  <div style={{ fontWeight: 600, fontSize: 14 }}>New trip</div>
-                  <div style={{ fontSize: 12, color: 'var(--muted)' }}>Start from cities</div>
-                </div>
+                <span className="recap-art" aria-hidden="true" />
               </button>
 
               <button
@@ -430,8 +369,8 @@ export const HomeView: React.FC<{
                   padding: 16,
                   display: 'flex',
                   flexDirection: 'column',
-                  justifyContent: 'space-between',
-                  alignItems: 'flex-start',
+                  justifyContent: 'center',
+                  alignItems: 'center',
                   cursor: 'pointer',
                   textAlign: 'left',
                 }}
@@ -451,8 +390,8 @@ export const HomeView: React.FC<{
                   <Upload size={18} />
                 </span>
                 <div>
-                  <div style={{ fontWeight: 600, fontSize: 14 }}>Track file</div>
-                  <div style={{ fontSize: 12, color: 'var(--muted)' }}>GPX / KML / KMZ</div>
+                  <div style={{ fontWeight: 600, fontSize: 14 }}>GPX, KML &amp; KMZ to Video</div>
+                  <div style={{ fontSize: 12, color: 'var(--muted)' }}>Animate a GPS track or custom map.</div>
                 </div>
               </button>
 
@@ -464,8 +403,8 @@ export const HomeView: React.FC<{
                   padding: 16,
                   display: 'flex',
                   flexDirection: 'column',
-                  justifyContent: 'space-between',
-                  alignItems: 'flex-start',
+                  justifyContent: 'center',
+                  alignItems: 'center',
                   cursor: 'pointer',
                   textAlign: 'left',
                 }}
@@ -485,28 +424,51 @@ export const HomeView: React.FC<{
                   <Link2 size={18} />
                 </span>
                 <div>
-                  <div style={{ fontWeight: 600, fontSize: 14 }}>Maps link</div>
+                  <div style={{ fontWeight: 600, fontSize: 14 }}>Google Maps Animation</div>
                   <div style={{ fontSize: 12, color: 'var(--muted)' }}>Paste shared route</div>
                 </div>
               </button>
-            </section>
-
-            {/* Quick AI Itinerary bar */}
-            <div style={{ marginTop: 12, display: 'flex', justifyContent: 'flex-end' }}>
               <button
                 type="button"
-                className="btn"
+                className="card"
                 onClick={() => navigate('#editor?import=ai')}
+                style={{
+                  padding: 16,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
               >
-                <Sparkles size={15} color="var(--active)" />
-                <span>Open Itinerary Assistant</span>
+                <span
+                  style={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: 9,
+                    background: 'var(--selected-fill)',
+                    color: 'var(--active)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Sparkles size={18} />
+                </span>
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 14 }}>AI Route Creator</div>
+                  <div style={{ fontSize: 12, color: 'var(--muted)' }}>Describe your trip</div>
+                </div>
               </button>
-            </div>
+
+            </section>
+
 
             {/* Guides Carousel */}
             <section style={{ marginTop: 24 }} aria-label="Guides and inspiration">
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
-                <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Guides & Inspiration</h2>
+                <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Guides</h2>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <button
                     type="button"
@@ -574,10 +536,12 @@ export const HomeView: React.FC<{
               </div>
             </section>
 
-            {/* Local Drafts Section */}
+            <HomeGuidesShowcase navigate={navigate} />
+
+            {/* Your local drafts Section */}
             <section style={{ marginTop: 28 }} aria-label="Local drafts">
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-                <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Local Drafts</h2>
+                <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Your local drafts</h2>
                 <label className="btn" style={{ fontSize: 12 }}>
                   <Upload size={14} />
                   <span>Restore backup (.json)</span>
@@ -601,7 +565,7 @@ export const HomeView: React.FC<{
 
               {drafts.length === 0 ? (
                 <div className="card" style={{ padding: 24, textAlign: 'center', color: 'var(--muted)' }}>
-                  No saved journeys on this device yet. Click <strong>New trip</strong> to start and preview your first route.
+                  No saved journeys on this device yet. Click <strong>Start creating</strong> to start and preview your first route.
                 </div>
               ) : (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 12 }}>

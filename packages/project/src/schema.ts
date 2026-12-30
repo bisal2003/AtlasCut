@@ -31,6 +31,21 @@ export const MediaAnchorSchema = z.union([
 ]);
 export type MediaAnchor = z.infer<typeof MediaAnchorSchema>;
 
+export const MediaTransitionSchema = z.enum([
+  'fade',
+  'crossfade',
+  'split',
+  'blend',
+  'slide',
+  'zoom',
+  'ken-burns',
+  'fullscreen',
+]);
+export type MediaTransition = z.infer<typeof MediaTransitionSchema>;
+
+export const MediaEasingSchema = z.enum(['linear', 'ease-in-out', 'cubic-out']);
+export type MediaEasing = z.infer<typeof MediaEasingSchema>;
+
 export const MediaSchema = z.object({
   assetId: z.string().min(1),
   kind: z.enum(['photo', 'video']),
@@ -42,6 +57,12 @@ export const MediaSchema = z.object({
   anchor: MediaAnchorSchema,
   zoom: z.number().finite().min(0.5).max(4).default(1),
   effect: z.enum(['bounce', 'fade']).optional(),
+  transition: MediaTransitionSchema.optional(),
+  transitionDurationMs: z.number().finite().min(0).max(5000).optional(),
+  opacity: z.number().finite().min(0).max(1).optional(),
+  easing: MediaEasingSchema.optional(),
+  x: z.number().finite().min(-1).max(1).optional(),
+  y: z.number().finite().min(-1).max(1).optional(),
 });
 export type Media = z.infer<typeof MediaSchema>;
 
@@ -118,6 +139,46 @@ export const RecapThemeSchema = z.enum([
 ]);
 export type RecapTheme = z.infer<typeof RecapThemeSchema>;
 
+export const AnimationPresetSchema = z.enum([
+  'classic',
+  'satellite-flyover',
+  'dark-tracker',
+]);
+export type AnimationPresetId = z.infer<typeof AnimationPresetSchema>;
+
+export const CameraModeSchema = z.enum([
+  'auto',
+  'follow',
+  'chase',
+  'orbit',
+  'overhead',
+  'departure',
+  'arrival',
+  'overview',
+]);
+export type CameraMode = z.infer<typeof CameraModeSchema>;
+
+export const TrailStyleSchema = z.enum([
+  'solid',
+  'dashed',
+  'cyan-glow',
+  'red-dashes',
+]);
+export type TrailStyle = z.infer<typeof TrailStyleSchema>;
+
+export const BadgeStyleSchema = z.enum([
+  'none',
+  'red-pill',
+  'arrival-delta',
+]);
+export type BadgeStyle = z.infer<typeof BadgeStyleSchema>;
+
+export const ChipThemeSchema = z.enum(['auto', 'light', 'dark']);
+export type ChipTheme = z.infer<typeof ChipThemeSchema>;
+
+export const RecapLayoutSchema = z.enum(['card', 'bottom-strip']);
+export type RecapLayout = z.infer<typeof RecapLayoutSchema>;
+
 export const SettingsSchema = z.object({
   ratio: z.enum(['16:9', '9:16', '1:1']),
   mode: z.enum(['flat', 'globe', 'flyover']),
@@ -141,11 +202,21 @@ export const SettingsSchema = z.object({
   signScale: z.number().finite().min(0.25).max(3.0),
   hideLogo: z.boolean(),
   audioId: z.string().optional(),
+  presetId: AnimationPresetSchema.optional(),
+  cameraMode: CameraModeSchema.optional(),
+  terrainExaggeration: z.number().finite().min(0.5).max(3.0).optional(),
+  shadowStrength: z.number().finite().min(0).max(1).optional(),
+  vehicleColor: z.string().optional(),
+  trailStyle: TrailStyleSchema.optional(),
+  badgeStyle: BadgeStyleSchema.optional(),
+  chipTheme: ChipThemeSchema.optional(),
+  teaserFrame: z.boolean().optional(),
   recap: z.object({
     enabled: z.boolean(),
     theme: RecapThemeSchema,
     title: z.string(),
     custom: z.array(RecapStatSchema).optional(),
+    layout: RecapLayoutSchema.optional(),
   }),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
@@ -212,13 +283,162 @@ export const DEFAULT_SETTINGS: Settings = {
   signScale: 1,
   hideLogo: false,
   audioId: undefined,
+  presetId: 'classic',
+  cameraMode: 'auto',
+  terrainExaggeration: 1.4,
+  shadowStrength: 0.72,
+  vehicleColor: undefined,
+  trailStyle: 'solid',
+  badgeStyle: 'none',
+  chipTheme: 'auto',
+  teaserFrame: false,
   recap: {
     enabled: true,
     theme: 'glass',
     title: '',
     custom: undefined,
+    layout: 'card',
   },
 };
+
+export interface PresetConfig {
+  id: AnimationPresetId;
+  name: string;
+  description: string;
+  settingsPatch: Partial<Settings>;
+  defaultModelId: string;
+}
+
+export const PRESET_CONFIGS: Record<AnimationPresetId, PresetConfig> = {
+  classic: {
+    id: 'classic',
+    name: 'Classic Atlas',
+    description: 'Balanced studio map with red route line and end recap card.',
+    defaultModelId: 'car',
+    settingsPatch: {
+      presetId: 'classic',
+      mode: 'flat',
+      styleId: 'sunlit-coast',
+      terrain: false,
+      cameraMode: 'auto',
+      trailStyle: 'solid',
+      dashed: false,
+      lineColor: '#FF0000',
+      badgeStyle: 'none',
+      chipTheme: 'auto',
+      teaserFrame: false,
+      recap: {
+        enabled: true,
+        theme: 'glass',
+        title: '',
+        layout: 'card',
+      },
+    },
+  },
+  'satellite-flyover': {
+    id: 'satellite-flyover',
+    name: 'Satellite 3D Flyover',
+    description: 'Globe-to-satellite 3D DEM flyover, glowing cyan sky arc, and bottom recap strip.',
+    defaultModelId: 'airliner',
+    settingsPatch: {
+      presetId: 'satellite-flyover',
+      mode: 'flyover',
+      styleId: 'sentinel-earth',
+      terrain: true,
+      terrainExaggeration: 1.6,
+      cameraMode: 'auto',
+      trailStyle: 'cyan-glow',
+      dashed: false,
+      lineColor: '#67E8F9',
+      lineWidth: 1.1,
+      badgeStyle: 'arrival-delta',
+      chipTheme: 'dark',
+      teaserFrame: true,
+      visibility: 'passed',
+      label: 'flagName',
+      vehicleScale: 1.15,
+      shadowStrength: 0.78,
+      recap: {
+        enabled: true,
+        theme: 'glass',
+        title: '',
+        layout: 'bottom-strip',
+      },
+    },
+  },
+  'dark-tracker': {
+    id: 'dark-tracker',
+    name: 'Dark Flight Tracker',
+    description: 'Crisp dark vector cartography, banking airliner, red dashed trail, and live KM pill.',
+    defaultModelId: 'airliner',
+    settingsPatch: {
+      presetId: 'dark-tracker',
+      mode: 'flat',
+      styleId: 'midnight-drive',
+      terrain: false,
+      localLabels: true,
+      cameraMode: 'follow',
+      trailStyle: 'red-dashes',
+      dashed: true,
+      lineColor: '#EF4444',
+      lineWidth: 1.3,
+      badgeStyle: 'red-pill',
+      chipTheme: 'light',
+      teaserFrame: true,
+      visibility: 'passed',
+      label: 'flagName',
+      vehicleScale: 1.35,
+      shadowStrength: 0.85,
+      recap: {
+        enabled: true,
+        theme: 'glass',
+        title: '',
+        layout: 'bottom-strip',
+      },
+    },
+  },
+};
+
+export function applyPresetDefaults(
+  current: Settings,
+  presetId: AnimationPresetId,
+): Settings {
+  const cfg = PRESET_CONFIGS[presetId];
+  return {
+    ...DEFAULT_SETTINGS,
+    ...current,
+    ...cfg.settingsPatch,
+    recap: {
+      ...DEFAULT_SETTINGS.recap,
+      ...current.recap,
+      ...(cfg.settingsPatch.recap ?? {}),
+    },
+  };
+}
+
+export function migrateProject(raw: unknown): Project {
+  const candidate = (raw && typeof raw === 'object' ? raw : {}) as Partial<Project>;
+  const empty = createEmptyProject();
+  const migrated: Project = {
+    ...empty,
+    ...candidate,
+    settings: {
+      ...empty.settings,
+      ...(candidate.settings ?? {}),
+      recap: {
+        ...empty.settings.recap,
+        ...(candidate.settings?.recap ?? {}),
+      },
+    },
+    stops: Array.isArray(candidate.stops) ? candidate.stops : [],
+    legs: Array.isArray(candidate.legs) ? candidate.legs : [],
+    signs: Array.isArray(candidate.signs) ? candidate.signs : [],
+    intro: Array.isArray(candidate.intro) ? candidate.intro : [],
+    outro: Array.isArray(candidate.outro) ? candidate.outro : [],
+    assetIds: Array.isArray(candidate.assetIds) ? candidate.assetIds : [],
+  };
+  return ProjectSchema.parse(migrated);
+}
 
 export function createId(prefix = 'id'): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {

@@ -11,6 +11,9 @@ export default defineConfig({
       '@travel-studio/export': path.resolve(__dirname, 'packages/export/src/index.ts'),
       fflate: path.resolve(__dirname, 'packages/geo/node_modules/fflate/esm/index.mjs'),
     },
+    server: {
+      allowedHosts: true,
+  },
   },
   test: {
     include: ['tests/**/*.test.ts'],

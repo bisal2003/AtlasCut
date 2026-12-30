@@ -10,15 +10,27 @@ import type {
   WeatherKind,
 } from '@travel-studio/project';
 import {
+  buildCurvedFlightArc,
+  buildWindingLandPath,
   computeBounds,
   cumulativeDistancesM,
   haversineDistanceM,
-  sampleGreatCircle,
   samplePathAtFraction,
+  smoothPathCorners,
   unwrapLongitudes,
 } from '@travel-studio/geo';
 
 export type ShotKind = 'intro' | 'opening' | 'hold' | 'leg' | 'outro' | 'recap';
+
+export type CinematicPhase =
+  | 'teaser'
+  | 'establish'
+  | 'departure'
+  | 'tracking'
+  | 'turn'
+  | 'arrival'
+  | 'pullback'
+  | 'recap-hold';
 
 export interface CompiledLeg {
   id: string;
@@ -99,11 +111,16 @@ export interface ActiveMediaOverlay {
 export interface TimelineSample {
   timeMs: number;
   progress: number;
+  cinematicPhase: CinematicPhase;
+  isTeaserFrame: boolean;
   activeShot: CompiledShot;
   activeLegIndex: number | null;
   activeStopIndex: number | null;
   vehiclePoint: Point;
   vehicleHeadingDeg: number;
+  vehicleRollDeg: number;
+  vehiclePitchDeg: number;
+  vehicleAltitudeM: number;
   vehicleVisible: boolean;
   modelId: string;
   avatarIds: string[];
@@ -123,6 +140,7 @@ export interface TimelineSample {
   activeMedia: ActiveMediaOverlay[];
   recapActive: boolean;
   recapProgress: number;
+  recapDisplayDistanceM: number;
   recapStats: {
     places: number;
     trips: number;
@@ -138,6 +156,40 @@ export const RECAP_MS = 2500;
 
 export function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function lerpAngleDeg(a: number, b: number, t: number): number {
+  const diff = ((((b - a) % 360) + 540) % 360) - 180;
+  return (a + diff * clamp(t, 0, 1) + 360) % 360;
+}
+
+function signedAngleDeltaDeg(a: number, b: number): number {
+  return ((((b - a) % 360) + 540) % 360) - 180;
+}
+
+export function isAirVehicleModel(modelId: string): boolean {
+  return (
+    modelId === 'airliner' ||
+    modelId === 'airplane' ||
+    modelId === 'private-jet' ||
+    modelId === 'learjet' ||
+    modelId === 'helicopter' ||
+    modelId === 'rescue-heli'
+  );
+}
+
+export function isMarineVehicleModel(modelId: string): boolean {
+  return (
+    modelId === 'cruise-ship' ||
+    modelId === 'ferry' ||
+    modelId === 'sailboat' ||
+    modelId === 'speedboat'
+  );
 }
 
 /**
@@ -172,8 +224,19 @@ export function mediaDurationMs(m: Media): number {
   return clamp(m.endMs - m.startMs, 100, 30_000);
 }
 
-export function legBaseDurationMs(distanceM: number): number {
+export function legBaseDurationMs(
+  distanceM: number,
+  presetId: Settings['presetId'] = 'classic',
+): number {
   const km = Math.max(0, distanceM / 1000);
+  if (presetId === 'satellite-flyover') {
+    const ms = 1050 + 425 * Math.log10(1 + km);
+    return Math.round(clamp(ms, 1300, 4600));
+  }
+  if (presetId === 'dark-tracker') {
+    const ms = 3000 + 115 * Math.sqrt(km);
+    return Math.round(clamp(ms, 3200, 12500));
+  }
   const sec = clamp(2 + 1.5 * Math.log10(1 + km), 2, 12);
   return Math.round(sec * 1000);
 }
@@ -238,6 +301,7 @@ export function solveSpeedForTargetDuration(
 
 export function compileProject(project: Project): TimelinePlan {
   const speed = clamp(project.settings.speed, 0.5, 4.0);
+  const presetId = project.settings.presetId ?? 'classic';
   const stops = project.stops;
   const compiledLegs: CompiledLeg[] = [];
   const elevationProfile: ElevationSample[] = [];
@@ -250,16 +314,22 @@ export function compileProject(project: Project): TimelinePlan {
     const toStop = stops[i + 1];
     const rawPath =
       leg.kind === 'direct' && leg.path.length === 2
-        ? sampleGreatCircle(leg.path[0]!, leg.path[1]!, 64)
+        ? isAirVehicleModel(leg.modelId)
+          ? buildCurvedFlightArc(leg.path[0]!, leg.path[1]!, 64, 1)
+          : isMarineVehicleModel(leg.modelId)
+            ? buildCurvedFlightArc(leg.path[0]!, leg.path[1]!, 56, 1.35)
+            : buildWindingLandPath(leg.path[0]!, leg.path[1]!, i, 56)
         : leg.path.length >= 2
-          ? leg.path
+          ? leg.kind === 'manual' && leg.path.length <= 16
+            ? smoothPathCorners(leg.path, 2)
+            : leg.path
           : fromStop && toStop
-            ? [fromStop.point, toStop.point]
+            ? buildWindingLandPath(fromStop.point, toStop.point, i, 56)
             : [];
 
     const cumulativeD = cumulativeDistancesM(rawPath);
     const totalDistanceM = cumulativeD[cumulativeD.length - 1] ?? 0;
-    const baseDurationMs = legBaseDurationMs(totalDistanceM);
+    const baseDurationMs = legBaseDurationMs(totalDistanceM, presetId);
 
     // Check during-trip clips on the departure stop
     const travelClips =
@@ -319,16 +389,23 @@ export function compileProject(project: Project): TimelinePlan {
     fixedDurationMs += introDur;
   }
 
-  // Opening fit
+  // Opening fit (preset-aware establish phase)
+  const openingDurMs =
+    presetId === 'satellite-flyover'
+      ? 1433
+      : presetId === 'dark-tracker'
+        ? 2500
+        : OPENING_MS;
+
   if (stops.length > 0) {
     shots.push({
       id: 'shot_opening',
       kind: 'opening',
       startMs: cursorMs,
-      endMs: cursorMs + OPENING_MS,
+      endMs: cursorMs + openingDurMs,
     });
-    cursorMs += OPENING_MS;
-    fixedDurationMs += OPENING_MS;
+    cursorMs += openingDurMs;
+    fixedDurationMs += openingDurMs;
   }
 
   // Stops and Legs
@@ -337,7 +414,21 @@ export function compileProject(project: Project): TimelinePlan {
     const stop = stops[i]!;
     const holdMedia = stop.media.filter((m) => m.timing === 'hold');
     const holdMediaMs = holdMedia.reduce((s, m) => s + mediaDurationMs(m), 0);
-    const holdMs = Math.max(DEFAULT_STOP_HOLD_MS, holdMediaMs);
+    const isFirst = i === 0;
+    const isLast = i === stops.length - 1;
+    const baseHoldMs =
+      presetId === 'satellite-flyover'
+        ? isFirst
+          ? 300
+          : 500
+        : presetId === 'dark-tracker'
+          ? isFirst
+            ? 500
+            : isLast
+              ? 700
+              : 1433
+          : DEFAULT_STOP_HOLD_MS;
+    const holdMs = Math.max(baseHoldMs, holdMediaMs);
 
     const arrivalMs = cursorMs;
     const departureMs = cursorMs + holdMs;
@@ -386,15 +477,21 @@ export function compileProject(project: Project): TimelinePlan {
   }
 
   // Recap
+  const recapDurMs =
+    presetId === 'satellite-flyover'
+      ? 2970
+      : presetId === 'dark-tracker'
+        ? 5934
+        : RECAP_MS;
   if (project.settings.recap.enabled && stops.length > 0) {
     shots.push({
       id: 'shot_recap',
       kind: 'recap',
       startMs: cursorMs,
-      endMs: cursorMs + RECAP_MS,
+      endMs: cursorMs + recapDurMs,
     });
-    cursorMs += RECAP_MS;
-    fixedDurationMs += RECAP_MS;
+    cursorMs += recapDurMs;
+    fixedDurationMs += recapDurMs;
   }
 
   // Map signs to exact triggerMs
@@ -505,11 +602,16 @@ export function sampleTimeline(plan: TimelinePlan, rawTimeMs: number): TimelineS
     return {
       timeMs,
       progress: 0,
+      cinematicPhase: 'establish',
+      isTeaserFrame: false,
       activeShot: { id: 'empty', kind: 'opening', startMs: 0, endMs: 0 },
       activeLegIndex: null,
       activeStopIndex: null,
       vehiclePoint: fallbackPoint,
       vehicleHeadingDeg: 90,
+      vehicleRollDeg: 0,
+      vehiclePitchDeg: 0,
+      vehicleAltitudeM: 0,
       vehicleVisible: false,
       modelId: 'car',
       avatarIds: [],
@@ -529,11 +631,78 @@ export function sampleTimeline(plan: TimelinePlan, rawTimeMs: number): TimelineS
       activeMedia: [],
       recapActive: false,
       recapProgress: 0,
+      recapDisplayDistanceM: 0,
       recapStats: {
         places: plan.stops.length,
         trips: plan.compiledLegs.length,
         countries: plan.distinctCountries,
         distanceM: 0,
+      },
+    };
+  }
+
+  // Deterministic frame-0 teaser snapshot when teaserFrame is enabled on flyover/dark presets
+  const isTeaserFrame =
+    Boolean(plan.settings.teaserFrame) &&
+    rawTimeMs < 18 &&
+    plan.compiledLegs.length > 0 &&
+    plan.shots.every((s) => s.kind !== 'intro');
+  if (isTeaserFrame) {
+    const leg0 = plan.compiledLegs[0]!;
+    const uTeaser = 0.48;
+    const sampled = samplePathAtFraction(leg0.sampledPath, leg0.cumulativeD, uTeaser);
+    const partial: Point[] = [];
+    const targetM = uTeaser * leg0.totalDistanceM;
+    for (let k = 0; k < leg0.sampledPath.length; k++) {
+      if ((leg0.cumulativeD[k] ?? 0) <= targetM) partial.push(leg0.sampledPath[k]!);
+      else break;
+    }
+    partial.push(sampled.point);
+    const isAir = isAirVehicleModel(leg0.modelId);
+    const cruiseAlt = isAir
+      ? clamp((leg0.totalDistanceM / 1000) * 65, 18_000, 130_000)
+      : 0;
+    return {
+      timeMs: 0,
+      progress: 0,
+      cinematicPhase: 'teaser',
+      isTeaserFrame: true,
+      activeShot: plan.shots[0]!,
+      activeLegIndex: 0,
+      activeStopIndex: null,
+      vehiclePoint: sampled.point,
+      vehicleHeadingDeg: sampled.headingDeg,
+      vehicleRollDeg: 0,
+      vehiclePitchDeg: 0,
+      vehicleAltitudeM: cruiseAlt,
+      vehicleVisible: true,
+      modelId: leg0.modelId,
+      avatarIds: leg0.avatarIds,
+      weather: leg0.weather,
+      completedLegPaths: [],
+      activeLegPartialPath: partial,
+      distanceTravelledM: sampled.distanceM,
+      totalDistanceM: plan.totalDistanceM,
+      currentElevationM:
+        sampled.point[2] !== undefined && Number.isFinite(sampled.point[2])
+          ? sampled.point[2]
+          : null,
+      visibleStopIndices: plan.stops.length >= 2 ? [0, 1] : [0],
+      passedStopIndices: [0],
+      passingStopIndices: [0],
+      visibleFlagsStopIndices: plan.settings.flags ? [0, 1] : [],
+      highlightedCountries: [],
+      highlightedRegions: [],
+      visibleSigns: [],
+      activeMedia: [],
+      recapActive: false,
+      recapProgress: 0,
+      recapDisplayDistanceM: sampled.distanceM,
+      recapStats: {
+        places: plan.stops.length,
+        trips: plan.compiledLegs.length,
+        countries: plan.distinctCountries,
+        distanceM: plan.totalDistanceM,
       },
     };
   }
@@ -553,6 +722,9 @@ export function sampleTimeline(plan: TimelinePlan, rawTimeMs: number): TimelineS
   let activeStopIndex: number | null = null;
   let vehiclePoint: Point = fallbackPoint;
   let vehicleHeadingDeg = 90;
+  let vehicleRollDeg = 0;
+  let vehiclePitchDeg = 0;
+  let vehicleAltitudeM = 0;
   let vehicleVisible = false;
   let modelId = plan.compiledLegs[0]?.modelId ?? 'car';
   let avatarIds: string[] = plan.compiledLegs[0]?.avatarIds ?? [];
@@ -561,6 +733,7 @@ export function sampleTimeline(plan: TimelinePlan, rawTimeMs: number): TimelineS
   let currentElevationM: number | null =
     fallbackPoint[2] !== undefined ? fallbackPoint[2] : null;
   const activeMedia: ActiveMediaOverlay[] = [];
+  let cinematicPhase: CinematicPhase = 'establish';
 
   if (activeShot.kind === 'intro') {
     activeMedia.push(
@@ -597,6 +770,42 @@ export function sampleTimeline(plan: TimelinePlan, rawTimeMs: number): TimelineS
         sampled.point[2] !== undefined && Number.isFinite(sampled.point[2])
           ? sampled.point[2]
           : null;
+
+      // Compute continuous turn curvature for banking roll & climb/descent pitch
+      const eps = 0.025;
+      const sPrev = samplePathAtFraction(leg.sampledPath, leg.cumulativeD, clamp(u - eps, 0, 1));
+      const sNext = samplePathAtFraction(leg.sampledPath, leg.cumulativeD, clamp(u + eps, 0, 1));
+      const headingRate = signedAngleDeltaDeg(sPrev.headingDeg, sNext.headingDeg);
+      const isAir = isAirVehicleModel(leg.modelId);
+      vehicleRollDeg = isAir
+        ? clamp(headingRate * 2.2, -28, 28)
+        : clamp(headingRate * 0.45, -10, 10);
+
+      if (isAir) {
+        const cruiseAlt = clamp((leg.totalDistanceM / 1000) * 65, 18_000, 130_000);
+        // Smooth parabolic-climb & landing altitude envelope
+        const climbEnv = Math.sin(Math.PI * Math.pow(u, 0.85));
+        vehicleAltitudeM = cruiseAlt * (0.12 + 0.88 * climbEnv);
+        if (u < 0.2) {
+          vehiclePitchDeg = 14 * Math.sin((u / 0.2) * Math.PI * 0.5);
+        } else if (u > 0.8) {
+          vehiclePitchDeg = -13 * Math.sin(((u - 0.8) / 0.2) * Math.PI * 0.5);
+        } else {
+          vehiclePitchDeg = 0;
+        }
+      } else {
+        vehicleAltitudeM = 0;
+        const ePrev = sPrev.point[2] ?? 0;
+        const eNext = sNext.point[2] ?? 0;
+        const stepDist = Math.max(50, leg.totalDistanceM * (eps * 2));
+        vehiclePitchDeg = clamp(
+          (Math.atan2(eNext - ePrev, stepDist) * 180) / Math.PI,
+          -18,
+          18,
+        );
+      }
+      cinematicPhase =
+        u < 0.16 ? 'departure' : u > 0.86 ? 'arrival' : 'tracking';
 
       // Build partial path up to sampled.point
       const targetM = u * leg.totalDistanceM;
@@ -640,21 +849,50 @@ export function sampleTimeline(plan: TimelinePlan, rawTimeMs: number): TimelineS
     activeStopIndex = activeShot.stopIndex;
     const stop = plan.stops[activeStopIndex]!;
     vehiclePoint = stop.point;
-    const refLeg =
-      plan.compiledLegs[activeStopIndex] ??
-      plan.compiledLegs[activeStopIndex - 1];
-    if (refLeg) {
+    const prevLeg = plan.compiledLegs[activeStopIndex - 1];
+    const nextLeg = plan.compiledLegs[activeStopIndex];
+    const refLeg = nextLeg ?? prevLeg;
+    const holdDur = Math.max(1, activeShot.endMs - activeShot.startMs);
+    const holdU = clamp((timeMs - activeShot.startMs) / holdDur, 0, 1);
+
+    if (prevLeg && nextLeg) {
+      // Smoothly bank & turn between incoming arrival heading and outgoing departure heading
+      const inSample = samplePathAtFraction(prevLeg.sampledPath, prevLeg.cumulativeD, 1);
+      const outSample = samplePathAtFraction(nextLeg.sampledPath, nextLeg.cumulativeD, 0);
+      const easedTurn = smoothstep(0.08, 0.92, holdU);
+      vehicleHeadingDeg = lerpAngleDeg(inSample.headingDeg, outSample.headingDeg, easedTurn);
+      const turnDelta = signedAngleDeltaDeg(inSample.headingDeg, outSample.headingDeg);
+      const bankBell = Math.sin(Math.PI * easedTurn);
+      modelId = holdU < 0.5 ? prevLeg.modelId : nextLeg.modelId;
+      avatarIds = holdU < 0.5 ? prevLeg.avatarIds : nextLeg.avatarIds;
+      weather = holdU < 0.5 ? prevLeg.weather : nextLeg.weather;
+      vehicleRollDeg = isAirVehicleModel(modelId)
+        ? clamp((turnDelta / 90) * 26 * bankBell, -30, 30)
+        : 0;
+      vehiclePitchDeg = 0;
+      vehicleAltitudeM = isAirVehicleModel(modelId)
+        ? clamp((prevLeg.totalDistanceM / 1000) * 16, 4_000, 28_000)
+        : 0;
+      cinematicPhase = 'turn';
+    } else if (refLeg) {
       modelId = refLeg.modelId;
       avatarIds = refLeg.avatarIds;
       weather = refLeg.weather;
       const endSample = samplePathAtFraction(
         refLeg.sampledPath,
         refLeg.cumulativeD,
-        activeStopIndex > 0 && !plan.compiledLegs[activeStopIndex] ? 1 : 0,
+        activeStopIndex > 0 && !nextLeg ? 1 : 0,
       );
       vehicleHeadingDeg = endSample.headingDeg;
+      vehicleRollDeg = 0;
+      vehiclePitchDeg = 0;
+      vehicleAltitudeM = 0;
+      cinematicPhase = activeStopIndex === 0 ? 'departure' : 'arrival';
     }
-    vehicleVisible = true;
+    const isFinalDarkArrival =
+      activeStopIndex === plan.stops.length - 1 &&
+      (plan.settings.presetId === 'dark-tracker' || plan.settings.presetId === 'satellite-flyover');
+    vehicleVisible = !isFinalDarkArrival || holdU < 0.35;
     currentElevationM =
       stop.point[2] !== undefined && Number.isFinite(stop.point[2])
         ? stop.point[2]
@@ -737,15 +975,27 @@ export function sampleTimeline(plan: TimelinePlan, rawTimeMs: number): TimelineS
         1,
       )
     : 0;
+  if (recapActive) {
+    cinematicPhase = recapProgress < 0.35 ? 'pullback' : 'recap-hold';
+  }
+  const recapCounterT = smoothstep(0.06, 0.42, recapProgress);
+  const recapDisplayDistanceM = recapActive
+    ? plan.totalDistanceM * (0.72 + 0.28 * recapCounterT)
+    : distanceTravelledM;
 
   return {
     timeMs,
     progress: totalMs > 0 ? clamp(timeMs / totalMs, 0, 1) : 0,
+    cinematicPhase,
+    isTeaserFrame: false,
     activeShot,
     activeLegIndex,
     activeStopIndex,
     vehiclePoint,
     vehicleHeadingDeg,
+    vehicleRollDeg,
+    vehiclePitchDeg,
+    vehicleAltitudeM,
     vehicleVisible,
     modelId,
     avatarIds,
@@ -765,6 +1015,7 @@ export function sampleTimeline(plan: TimelinePlan, rawTimeMs: number): TimelineS
     activeMedia,
     recapActive,
     recapProgress,
+    recapDisplayDistanceM,
     recapStats: {
       places: plan.stops.length,
       trips: plan.compiledLegs.length,

@@ -16,4 +16,19 @@ export default defineConfig({
   worker: {
     format: 'es',
   },
+  build: {
+    chunkSizeWarningLimit: 1100,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const norm = id.replace(/\\/g, '/');
+          if (norm.includes('/three/')) return 'three';
+          if (norm.includes('/maplibre-gl/')) return 'maplibre';
+          if (norm.includes('/mediabunny/')) return 'mediabunny';
+          if (norm.includes('/world-atlas/') || norm.includes('/topojson-client/')) return 'worldatlas';
+          return undefined;
+        },
+      },
+    },
+  },
 });
