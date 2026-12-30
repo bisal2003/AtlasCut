@@ -1,5 +1,4 @@
 import type {
-  Media,
   Point,
   Project,
   Settings,
@@ -14,6 +13,8 @@ import {
 } from '@travel-studio/geo';
 import {
   clamp,
+  isAirVehicleModel,
+  isMarineVehicleModel,
   OPENING_MS,
   sampleTimelineForProject,
   TimelinePlan,
@@ -26,6 +27,8 @@ import {
   SIGN_CATALOG,
 } from './catalogs';
 import { getWorldCountries } from './worldData';
+import { renderVehicleSprite3D } from './vehicle3d';
+import { renderMediaOverlaysWithTransitions } from './mediaTransitions';
 
 export interface DecodedMediaMap {
   images: Map<string, CanvasImageSource & { width?: number; height?: number }>;
@@ -46,6 +49,8 @@ export interface RenderOptions {
   basemapImage?: CanvasImageSource;
   /** When true, skip drawing basemap so an underlying MapLibre GL JS layer shows through */
   transparentBasemap?: boolean;
+  /** Optional MapLibre live/export ground projection for 1:1 satellite/DEM alignment */
+  projectGround?: (p: Point) => { x: number; y: number } | null;
 }
 
 export interface ProjectedPoint {
@@ -59,6 +64,10 @@ export interface CameraProjection {
   mode: Settings['mode'];
   project: (p: Point, altM?: number) => ProjectedPoint;
   vehicleScalePx: number;
+  pitchDeg?: number;
+  globeMix?: number;
+  globeCenter?: { x: number; y: number };
+  globeRadiusPx?: number;
   mapView?: {
     centerLng: number;
     centerLat: number;
@@ -99,10 +108,12 @@ export function buildCameraProjection(
   sample: TimelineSample,
   width: number,
   height: number,
-  opts?: Pick<RenderOptions, 'freeViewport'>,
+  opts?: Pick<RenderOptions, 'freeViewport' | 'projectGround'>,
 ): CameraProjection {
   const { settings, allBounds } = plan;
   const minDim = Math.min(width, height);
+  const presetId = settings.presetId ?? 'classic';
+  const cameraMode = settings.cameraMode ?? 'auto';
 
   if (opts?.freeViewport) {
     const [cLng, cLat] = opts.freeViewport.center;
@@ -112,6 +123,7 @@ export function buildCameraProjection(
     return {
       mode: 'flat',
       vehicleScalePx: Math.max(14, minDim * 0.045) * settings.vehicleScale,
+      pitchDeg: 90,
       mapView: {
         centerLng: cLng,
         centerLat: cLat,
@@ -127,33 +139,83 @@ export function buildCameraProjection(
     };
   }
 
-  // Overview transition factor: 0 during opening, smoothly transitions to follow intensity
-  const openingEnd = plan.shots.find((s) => s.kind === 'opening')?.endMs ?? OPENING_MS;
-  const followBlend =
+  const openingShot = plan.shots.find((s) => s.kind === 'opening');
+  const openingEnd = openingShot?.endMs ?? OPENING_MS;
+  const openingU =
     sample.timeMs <= openingEnd
-      ? smoothstep(0, openingEnd, sample.timeMs)
+      ? smoothstep(0, Math.max(1, openingEnd), sample.timeMs)
       : 1;
 
-  if (settings.mode === 'globe') {
-    // Globe orthographic projection centered between route centroid and vehicle
+  // Compute look-ahead target for zero-jitter smooth camera lead
+  const lookAheadSample = sampleTimelineForProject(
+    {
+      schema: 1,
+      id: plan.projectId,
+      revision: plan.revision,
+      title: '',
+      stops: plan.stops,
+      legs: [],
+      signs: [],
+      intro: [],
+      outro: [],
+      settings: plan.settings,
+      assetIds: [],
+      updatedAt: '',
+    },
+    plan,
+    Math.min(plan.totalDurationMs, sample.timeMs + 420),
+  );
+
+  // Globe mode OR initial globe-to-regional flyover phase
+  const isGlobeMode = settings.mode === 'globe';
+  const isSatelliteFlyover = settings.mode === 'flyover' && presetId === 'satellite-flyover';
+  const globeMix = isGlobeMode
+    ? 1
+    : isSatelliteFlyover && !sample.isTeaserFrame
+      ? 1 - smoothstep(0.06, 0.52, openingU)
+      : 0;
+
+  if (isGlobeMode || (settings.mode === 'flyover' && globeMix > 0.35)) {
+    const startPt = plan.stops[0]?.point ?? [(allBounds[0] + allBounds[2]) * 0.5, (allBounds[1] + allBounds[3]) * 0.5];
     const midLng = (allBounds[0] + allBounds[2]) * 0.5;
     const midLat = (allBounds[1] + allBounds[3]) * 0.5;
-    const targetLng =
-      midLng + (sample.vehiclePoint[0] - midLng) * followBlend;
-    const targetLat =
-      midLat + (sample.vehiclePoint[1] - midLat) * followBlend;
 
+    const targetLng = isGlobeMode
+      ? midLng + (sample.vehiclePoint[0] - midLng) * openingU
+      : midLng + (startPt[0] - midLng) * smoothstep(0, 0.8, openingU);
+    const targetLat = isGlobeMode
+      ? midLat + (sample.vehiclePoint[1] - midLat) * openingU
+      : midLat + (startPt[1] - midLat) * smoothstep(0, 0.8, openingU);
+
+    const orbitOffsetDeg =
+      cameraMode === 'orbit' ? Math.sin(sample.progress * Math.PI * 2) * 18 : 0;
     const zoomFactor = Math.pow(2, settings.distanceStep * 0.25);
-    const radius = minDim * 0.38 * clamp(zoomFactor, 0.55, 2.6);
-    const lambda0 = (targetLng * Math.PI) / 180;
+    const flyZoomIn = isGlobeMode
+      ? 1
+      : 0.92 + Math.pow(smoothstep(0.04, 0.75, openingU), 1.45) * 2.85;
+    const radius = minDim * 0.37 * clamp(zoomFactor, 0.55, 2.6) * flyZoomIn;
+    const lambda0 = ((targetLng + orbitOffsetDeg) * Math.PI) / 180;
     const phi0 = (targetLat * Math.PI) / 180;
     const sinPhi0 = Math.sin(phi0);
     const cosPhi0 = Math.cos(phi0);
     const pitchRad = (clamp(settings.pitchStep * 4, -20, 25) * Math.PI) / 180;
+    const gx = width * 0.5;
+    const gy = height * 0.5;
 
     return {
       mode: 'globe',
       vehicleScalePx: Math.max(16, minDim * 0.05) * settings.vehicleScale,
+      pitchDeg: 75,
+      globeMix,
+      globeCenter: { x: gx, y: gy },
+      globeRadiusPx: radius,
+      mapView: {
+        centerLng: targetLng,
+        centerLat: targetLat,
+        zoom: clamp(Math.log2(radius / 180), 0.6, 5.5),
+        pitch: 12,
+        bearing: orbitOffsetDeg * 0.4,
+      },
       project: (p: Point, altM = 0) => {
         const phi = (p[1] * Math.PI) / 180;
         const lambda = (p[0] * Math.PI) / 180;
@@ -162,19 +224,17 @@ export function buildCameraProjection(
         const cosPhi = Math.cos(phi);
         const cosDLam = Math.cos(dLam);
 
-        // Orthographic basis
         const x3 = cosPhi * Math.sin(dLam);
         const y3 = cosPhi0 * sinPhi - sinPhi0 * cosPhi * cosDLam;
         const z3 = sinPhi0 * sinPhi + cosPhi0 * cosPhi * cosDLam;
 
-        // Apply subtle camera pitch tilt
         const yTilted = y3 * Math.cos(pitchRad) - z3 * Math.sin(pitchRad);
         const zTilted = y3 * Math.sin(pitchRad) + z3 * Math.cos(pitchRad);
 
         const rScale = radius * (1 + altM / 6_371_008.8);
         return {
-          x: width * 0.5 + x3 * rScale,
-          y: height * 0.52 - yTilted * rScale,
+          x: gx + x3 * rScale,
+          y: gy - yTilted * rScale,
           visible: zTilted > -0.02,
           depth: zTilted,
         };
@@ -183,138 +243,257 @@ export function buildCameraProjection(
   }
 
   if (settings.mode === 'flyover') {
-    // Pitched chase perspective camera looking toward vehicle / future sample
-    const pitchDeg = clamp(35 + 6 * settings.pitchStep, 5, 65);
-    const pitchRad = (pitchDeg * Math.PI) / 180;
-    const baseSpanDeg = Math.max(
-      2.5,
-      Math.min(
-        45,
-        Math.max(allBounds[2] - allBounds[0], allBounds[3] - allBounds[1]) * 0.65,
-      ),
+    const isOverviewMode = cameraMode === 'overview';
+    const isOverheadMode = cameraMode === 'overhead';
+    const basePitchDeg = isOverheadMode
+      ? 12
+      : clamp(40 + 6 * settings.pitchStep, 8, 62);
+
+    const legSpanDeg =
+      sample.activeLegIndex !== null && plan.compiledLegs[sample.activeLegIndex]
+        ? clamp((plan.compiledLegs[sample.activeLegIndex]!.totalDistanceM / 1000) / 110, 4.5, 22)
+        : clamp(Math.max(allBounds[2] - allBounds[0], allBounds[3] - allBounds[1]) * 0.72, 4.5, 28);
+    const overviewSpanDeg = clamp(
+      Math.max(allBounds[2] - allBounds[0], allBounds[3] - allBounds[1]) * 1.48,
+      7,
+      50,
     );
     const rangeFactor = Math.pow(2, -settings.distanceStep / 4);
-    const viewSpanDeg = baseSpanDeg * rangeFactor * (1.25 - 0.35 * followBlend);
 
-    const lookAheadSample = sampleTimelineForProject(
-      {
-        schema: 1,
-        id: plan.projectId,
-        revision: plan.revision,
-        title: '',
-        stops: plan.stops,
-        legs: [],
-        signs: [],
-        intro: [],
-        outro: [],
-        settings: plan.settings,
-        assetIds: [],
-        updatedAt: '',
-      },
-      plan,
-      Math.min(plan.totalDurationMs, sample.timeMs + 450),
-    );
+    // Pull back cleanly and lower pitch slightly so all pins sit nicely above bottom strip
+    const recapPullT = sample.recapActive
+      ? smoothstep(0.0, 0.36, sample.recapProgress)
+      : 0;
+    const pitchDeg = isOverviewMode
+      ? 20
+      : basePitchDeg + (66 - basePitchDeg) * recapPullT;
+    const pitchRad = (pitchDeg * Math.PI) / 180;
 
-    const focusLng =
-      sample.vehiclePoint[0] * 0.65 + lookAheadSample.vehiclePoint[0] * 0.35;
-    const focusLat =
-      sample.vehiclePoint[1] * 0.65 + lookAheadSample.vehiclePoint[1] * 0.35;
+    const activeSpan = isOverviewMode
+      ? overviewSpanDeg
+      : legSpanDeg * (1.1 - 0.18 * openingU);
+    const viewSpanDeg =
+      (activeSpan + (overviewSpanDeg - activeSpan) * recapPullT) * rangeFactor;
+
+    const fitCenterLng = (allBounds[0] + allBounds[2]) * 0.5;
+    const fitCenterLat = (allBounds[1] + allBounds[3]) * 0.5 - viewSpanDeg * 0.16;
+
+    const trackLng = sample.isTeaserFrame
+      ? (allBounds[0] + allBounds[2]) * 0.5
+      : sample.vehiclePoint[0] * 0.68 + lookAheadSample.vehiclePoint[0] * 0.32;
+    const trackLat = sample.isTeaserFrame
+      ? (allBounds[1] + allBounds[3]) * 0.5
+      : sample.vehiclePoint[1] * 0.68 + lookAheadSample.vehiclePoint[1] * 0.32;
+
+    const focusLng = isOverviewMode
+      ? fitCenterLng
+      : trackLng + (fitCenterLng - trackLng) * recapPullT;
+    const focusLat = isOverviewMode
+      ? fitCenterLat
+      : trackLat + (fitCenterLat - trackLat) * recapPullT;
+
     const headingRad = ((sample.vehicleHeadingDeg ?? 0) * Math.PI) / 180;
-    // Rotate view mildly toward travel direction
-    const yawRad = headingRad * 0.35 * followBlend;
+    const yawFactor =
+      cameraMode === 'chase'
+        ? 0.55
+        : cameraMode === 'follow' || isOverviewMode || isOverheadMode
+          ? 0.05
+          : cameraMode === 'orbit'
+            ? 0.35
+            : 0.14;
+    const orbitYaw =
+      cameraMode === 'orbit' ? Math.sin(sample.progress * Math.PI * 2) * 0.32 : 0;
+    const yawRad =
+      (headingRad * yawFactor * openingU + orbitYaw) * (1 - recapPullT);
     const cosY = Math.cos(yawRad);
     const sinY = Math.sin(yawRad);
     const cosLat = Math.max(0.25, Math.cos((focusLat * Math.PI) / 180));
-    const focalPx = minDim * 1.15;
-    const camDist = viewSpanDeg * 0.9;
+    const focalPx = minDim * 1.18;
+    const camDist = viewSpanDeg * 0.92;
+
+    const mapZoom = sample.isTeaserFrame
+      ? clamp(Math.log2(360 / Math.max(4, legSpanDeg)) + 0.9, 3.8, 12)
+      : clamp(Math.log2(360 / Math.max(2.5, viewSpanDeg)) + 0.95, 2.2, 14);
+
+    const minDimRef = minDim;
+    const altLiftFor = (altM: number) =>
+      (altM / 120_000) * minDimRef * 0.055;
+    const analyticalFlyover = (p: Point, altM = 0): ProjectedPoint => {
+      let dLng = p[0] - focusLng;
+      if (dLng > 180) dLng -= 360;
+      if (dLng < -180) dLng += 360;
+      const dx = dLng * cosLat;
+      const dy = p[1] - focusLat;
+      const dz = (altM + (p[2] ?? 0)) / 111_320;
+
+      const rx = dx * cosY - dy * sinY;
+      const ry = dx * sinY + dy * cosY;
+
+      const camY = -Math.cos(pitchRad) * camDist;
+      const camZ = Math.sin(pitchRad) * camDist;
+
+      const relX = rx;
+      const relY = ry - camY;
+      const relZ = dz - camZ;
+
+      const forward =
+        relY * Math.cos(pitchRad) - relZ * Math.sin(pitchRad);
+      const up =
+        relY * Math.sin(pitchRad) + relZ * Math.cos(pitchRad);
+
+      if (forward <= 0.05) {
+        return { x: -9999, y: -9999, visible: false, depth: forward };
+      }
+      const scale = focalPx / (forward * (12 / Math.max(2, viewSpanDeg)));
+      return {
+        x: width * 0.5 + relX * scale,
+        y: height * 0.53 - up * scale,
+        visible: true,
+        depth: forward,
+      };
+    };
 
     return {
       mode: 'flyover',
-      vehicleScalePx: Math.max(16, minDim * 0.05) * settings.vehicleScale,
+      vehicleScalePx: Math.max(18, minDim * 0.055) * settings.vehicleScale,
+      pitchDeg: 90 - pitchDeg,
+      globeMix: 0,
+      mapView: {
+        centerLng: focusLng,
+        centerLat: focusLat,
+        zoom: mapZoom,
+        pitch: clamp(90 - pitchDeg, 15, 60),
+        bearing: -(yawRad * 180) / Math.PI,
+      },
       project: (p: Point, altM = 0) => {
-        let dLng = p[0] - focusLng;
-        if (dLng > 180) dLng -= 360;
-        if (dLng < -180) dLng += 360;
-        const dx = dLng * cosLat;
-        const dy = p[1] - focusLat;
-        const dz = (altM + (p[2] ?? 0)) / 111_320;
-
-        // Rotate in horizontal plane
-        const rx = dx * cosY - dy * sinY;
-        const ry = dx * sinY + dy * cosY;
-
-        // Camera behind (-ry) and above (+z) looking toward origin
-        const camY = -Math.cos(pitchRad) * camDist;
-        const camZ = Math.sin(pitchRad) * camDist;
-
-        const relX = rx;
-        const relY = ry - camY;
-        const relZ = dz - camZ;
-
-        // Transform into camera space (forward = +relY rotated by pitch)
-        const forward =
-          relY * Math.cos(pitchRad) - relZ * Math.sin(pitchRad);
-        const up =
-          relY * Math.sin(pitchRad) + relZ * Math.cos(pitchRad);
-
-        if (forward <= 0.05) {
-          return { x: -9999, y: -9999, visible: false, depth: forward };
+        if (opts?.projectGround) {
+          const g = opts.projectGround(p);
+          if (g && Number.isFinite(g.x) && Number.isFinite(g.y)) {
+            return { x: g.x, y: g.y - altLiftFor(altM), visible: true };
+          }
         }
-        const scale = focalPx / (forward * (12 / Math.max(2, viewSpanDeg)));
-        return {
-          x: width * 0.5 + relX * scale,
-          y: height * 0.56 - up * scale,
-          visible: true,
-          depth: forward,
-        };
+        return analyticalFlyover(p, altM);
       },
     };
   }
 
-  // Default: Flat Web Mercator fitted to unwrapped bounds with 10% padding
+  // Flat Web Mercator with smooth tracking + overview pullback
   const minX = mercatorX(allBounds[0]);
   const maxX = mercatorX(allBounds[2]);
-  const minY = mercatorY(allBounds[3]); // north is smaller Y
+  const minY = mercatorY(allBounds[3]);
   const maxY = mercatorY(allBounds[1]);
 
   const spanX = Math.max(0.002, maxX - minX);
   const spanY = Math.max(0.002, maxY - minY);
-  const padFactor = 1.22; // ~10% padding each side
-  const zoomAdjust = Math.pow(2, settings.distanceStep * 0.2);
+  const hasBottomStrip = settings.recap.enabled && settings.recap.layout === 'bottom-strip';
+  const padFactor = hasBottomStrip ? 1.38 : 1.22;
+  const zoomAdjust = Math.pow(2, settings.distanceStep * 0.22);
 
-  const scaleFit =
-    Math.min(width / (spanX * padFactor), height / (spanY * padFactor)) *
-    (settings.distanceStep !== 0 ? 1 + (zoomAdjust - 1) * followBlend : 1);
+  const overviewScaleFit = Math.min(
+    width / (spanX * padFactor),
+    height / (spanY * padFactor),
+  );
+  const overviewCenterX = (minX + maxX) * 0.5;
+  const overviewCenterY = (minY + maxY) * 0.5 + (hasBottomStrip ? spanY * 0.09 : 0);
 
-  const fitCenterX = (minX + maxX) * 0.5;
-  const fitCenterY = (minY + maxY) * 0.5;
+  const isTrackerCamera =
+    cameraMode === 'follow' ||
+    cameraMode === 'chase' ||
+    cameraMode === 'orbit' ||
+    cameraMode === 'overhead' ||
+    presetId === 'dark-tracker' ||
+    settings.distanceStep > 0;
 
-  // When zoomed in via distanceStep, subtly track vehicle
-  const zoomFollow = settings.distanceStep > 0 ? followBlend * Math.min(1, settings.distanceStep / 4) : 0;
-  const vehX = mercatorX(sample.vehiclePoint[0]);
-  const vehY = mercatorY(sample.vehiclePoint[1]);
-  const centerX = fitCenterX + (vehX - fitCenterX) * zoomFollow;
-  const centerY = fitCenterY + (vehY - fitCenterY) * zoomFollow;
+  let centerX = overviewCenterX;
+  let centerY = overviewCenterY;
+  let scaleFit =
+    overviewScaleFit *
+    (settings.distanceStep !== 0 ? 1 + (zoomAdjust - 1) * openingU : 1);
+
+  if (isTrackerCamera && cameraMode !== 'overview' && plan.stops.length > 0) {
+    // Target zoom based on current leg distance so city/road geography stays sharp
+    const refDistKm =
+      sample.activeLegIndex !== null && plan.compiledLegs[sample.activeLegIndex]
+        ? plan.compiledLegs[sample.activeLegIndex]!.totalDistanceM / 1000
+        : plan.totalDistanceM / 1000;
+    const autoTrackZoom =
+      presetId === 'dark-tracker'
+        ? clamp(7.9 - Math.log10(1 + Math.max(5, refDistKm)) * 0.52, 5.4, 8.8)
+        : clamp(7.4 - Math.log10(1 + Math.max(5, refDistKm)) * 0.72, 4.4, 9.2);
+    const desiredTrackZoom =
+      sample.isTeaserFrame
+        ? clamp(autoTrackZoom + 0.75, 5.8, 10.5)
+        : clamp(autoTrackZoom + settings.distanceStep * 0.35, 3.6, 12.0);
+    const trackScaleFit = 512 * Math.pow(2, desiredTrackZoom);
+
+    const stop0 = plan.stops[0]!.point;
+    const stop0X = mercatorX(stop0[0]);
+    const stop0Y = mercatorY(stop0[1]);
+
+    const vehX = mercatorX(
+      sample.vehiclePoint[0] * 0.78 + lookAheadSample.vehiclePoint[0] * 0.22,
+    );
+    const vehY = mercatorY(
+      sample.vehiclePoint[1] * 0.78 + lookAheadSample.vehiclePoint[1] * 0.22,
+    );
+
+    const recapPullT = sample.recapActive
+      ? smoothstep(0.0, 0.36, sample.recapProgress)
+      : 0;
+
+    if (sample.isTeaserFrame) {
+      centerX = vehX;
+      centerY = vehY + 0.0018;
+      scaleFit = Math.max(overviewScaleFit, trackScaleFit);
+    } else if (sample.timeMs <= openingEnd) {
+      // Smoothly glide from wider regional view toward departure stop
+      const startScale = overviewScaleFit * 1.15;
+      const enterScale = Math.max(overviewScaleFit * 1.4, trackScaleFit * 0.94);
+      const easeIn = smoothstep(0.06, 0.96, openingU);
+      centerX = overviewCenterX + (stop0X - overviewCenterX) * easeIn;
+      centerY = overviewCenterY + (stop0Y - overviewCenterY) * easeIn;
+      scaleFit = startScale + (enterScale - startScale) * easeIn;
+    } else {
+      const activeScale = Math.max(overviewScaleFit * 1.25, trackScaleFit);
+      centerX = vehX + (overviewCenterX - vehX) * recapPullT;
+      centerY = vehY + (overviewCenterY - vehY) * recapPullT;
+      scaleFit = activeScale + (overviewScaleFit - activeScale) * recapPullT;
+    }
+  } else {
+    const zoomFollow = settings.distanceStep > 0 ? openingU * Math.min(1, settings.distanceStep / 4) : 0;
+    const vehX = mercatorX(sample.vehiclePoint[0]);
+    const vehY = mercatorY(sample.vehiclePoint[1]);
+    centerX = overviewCenterX + (vehX - overviewCenterX) * zoomFollow;
+    centerY = overviewCenterY + (vehY - overviewCenterY) * zoomFollow;
+  }
 
   return {
     mode: 'flat',
-    vehicleScalePx: Math.max(15, minDim * 0.048) * settings.vehicleScale,
+    vehicleScalePx:
+      Math.max(15, minDim * (presetId === 'dark-tracker' ? 0.105 : 0.048)) *
+      settings.vehicleScale,
+    pitchDeg: presetId === 'dark-tracker' ? 76 : 90,
     mapView: {
       centerLng: centerX * 360 - 180,
       centerLat: invMercatorLat(centerY),
-      zoom: clamp(Math.log2(Math.max(512, scaleFit) / 512), 0.5, 16),
+      zoom: clamp(Math.log2(Math.max(256, scaleFit) / 512), 0.5, 16),
       pitch: 0,
       bearing: 0,
     },
-    project: (p: Point) => {
-      // Choose unwrapped copy closest to centerX so antimeridian routes stay centered
+    project: (p: Point, altM = 0) => {
       let rawX = mercatorX(p[0]);
       if (rawX - centerX > 0.5) rawX -= 1;
       if (rawX - centerX < -0.5) rawX += 1;
       const rawY = mercatorY(p[1]);
+      // Subtle isometric height lift for elevated aircraft in oblique views
+      const altLiftPx = (altM / 120_000) * Math.min(width, height) * 0.04;
+      const gProj = opts?.projectGround?.(p);
+      if (gProj && Number.isFinite(gProj.x) && Number.isFinite(gProj.y)) {
+        return { x: gProj.x, y: gProj.y - altLiftPx, visible: true };
+      }
       return {
         x: width * 0.5 + (rawX - centerX) * scaleFit,
-        y: height * 0.5 + (rawY - centerY) * scaleFit,
+        y: height * 0.5 + (rawY - centerY) * scaleFit - altLiftPx,
         visible: true,
       };
     },
@@ -350,14 +529,14 @@ function drawWorldBasemap(
   basemapImage?: CanvasImageSource,
   transparentBasemap?: boolean,
 ) {
-  if (transparentBasemap && cam.mode === 'flat' && !style.chromakey) {
+  if (transparentBasemap && !style.chromakey && cam.mode !== 'globe') {
     ctx.clearRect(0, 0, width, height);
     if (settings.highlight > 0 && sample.highlightedCountries.length > 0) {
       drawCountriesHighlightOverlay(ctx, cam, sample, settings);
     }
     return;
   }
-  if (basemapImage && cam.mode === 'flat' && !style.chromakey) {
+  if (basemapImage && !style.chromakey && cam.mode !== 'globe') {
     ctx.drawImage(basemapImage, 0, 0, width, height);
     if (settings.highlight > 0 && sample.highlightedCountries.length > 0) {
       drawCountriesHighlightOverlay(ctx, cam, sample, settings);
@@ -368,7 +547,7 @@ function drawWorldBasemap(
   // 1. Ocean / Sky background
   if (cam.mode === 'flyover') {
     const grad = ctx.createLinearGradient(0, 0, 0, height);
-    grad.addColorStop(0, style.dark ? '#0B172A' : '#8AC4EC');
+    grad.addColorStop(0, style.dark ? '#0B1220' : '#8AC4EC');
     grad.addColorStop(0.28, style.ocean);
     grad.addColorStop(1, style.ocean);
     ctx.fillStyle = grad;
@@ -378,14 +557,26 @@ function drawWorldBasemap(
   ctx.fillRect(0, 0, width, height);
 
   if (cam.mode === 'globe') {
-    // Draw subtle starfield/backdrop & globe sphere fill
-    ctx.fillStyle = style.dark ? '#050914' : '#DCE9F5';
+    // Space backdrop & physically motivated atmospheric Rayleigh glow
+    ctx.fillStyle = style.dark ? '#0B0D12' : '#DCE9F5';
     ctx.fillRect(0, 0, width, height);
     const minDim = Math.min(width, height);
     const zoomFactor = Math.pow(2, settings.distanceStep * 0.25);
-    const r = minDim * 0.38 * clamp(zoomFactor, 0.55, 2.6);
-    const gx = width * 0.5;
-    const gy = height * 0.52;
+    const r = cam.globeRadiusPx ?? minDim * 0.37 * clamp(zoomFactor, 0.55, 2.6);
+    const gx = cam.globeCenter?.x ?? width * 0.5;
+    const gy = cam.globeCenter?.y ?? height * 0.5;
+
+    // Subtle outer atmospheric scattering limb halo
+    if (r < Math.max(width, height) * 1.45) {
+      const atmoOuter = ctx.createRadialGradient(gx, gy, r * 0.94, gx, gy, r * 1.13);
+      atmoOuter.addColorStop(0, style.dark ? 'rgba(96, 165, 250, 0.32)' : 'rgba(59, 130, 246, 0.24)');
+      atmoOuter.addColorStop(0.55, style.dark ? 'rgba(56, 189, 248, 0.10)' : 'rgba(147, 197, 253, 0.08)');
+      atmoOuter.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = atmoOuter;
+      ctx.beginPath();
+      ctx.arc(gx, gy, r * 1.13, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     ctx.save();
     ctx.beginPath();
@@ -394,30 +585,39 @@ function drawWorldBasemap(
     ctx.fill();
     ctx.clip();
 
-    // Subtle spherical atmospheric rim shading
-    const sphereGrad = ctx.createRadialGradient(
-      gx - r * 0.3,
-      gy - r * 0.3,
-      r * 0.1,
-      gx,
-      gy,
-      r,
+    if (basemapImage && !style.chromakey) {
+      ctx.drawImage(basemapImage, 0, 0, width, height);
+    } else if (transparentBasemap && !style.chromakey) {
+      // Allow underlying WebGL globe layer inside sphere if needed
+      ctx.clearRect(gx - r, gy - r, r * 2, r * 2);
+    } else {
+      drawCountriesLayer(ctx, style, cam, sample, settings);
+    }
+
+    // Sunlight terminator + inner Fresnel atmospheric limb glow
+    const sunGrad = ctx.createRadialGradient(
+      gx - r * 0.34,
+      gy - r * 0.28,
+      r * 0.08,
+      gx + r * 0.1,
+      gy + r * 0.1,
+      r * 1.05,
     );
-    sphereGrad.addColorStop(0, 'rgba(255,255,255,0.16)');
-    sphereGrad.addColorStop(0.8, 'rgba(0,0,0,0)');
-    sphereGrad.addColorStop(1, 'rgba(0,0,0,0.28)');
-
-    drawCountriesLayer(ctx, style, cam, sample, settings);
-
-    ctx.fillStyle = sphereGrad;
-    ctx.fillRect(gx - r, gy - r, r * 2, r * 2);
+    sunGrad.addColorStop(0, 'rgba(255, 255, 255, 0.14)');
+    sunGrad.addColorStop(0.62, 'rgba(0, 0, 0, 0)');
+    sunGrad.addColorStop(0.92, 'rgba(5, 10, 20, 0.32)');
+    sunGrad.addColorStop(1, 'rgba(96, 165, 250, 0.30)');
+    ctx.fillStyle = sunGrad;
+    ctx.fillRect(Math.max(0, gx - r), Math.max(0, gy - r), r * 2, r * 2);
     ctx.restore();
 
-    ctx.beginPath();
-    ctx.arc(gx, gy, r, 0, Math.PI * 2);
-    ctx.strokeStyle = style.border;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+    if (r < Math.max(width, height) * 1.45) {
+      ctx.beginPath();
+      ctx.arc(gx, gy, r, 0, Math.PI * 2);
+      ctx.strokeStyle = style.dark ? 'rgba(147, 197, 253, 0.38)' : style.border;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    }
     return;
   }
 
@@ -567,154 +767,218 @@ function drawRoutePolyline(
   color: string,
   widthPx: number,
   dashed: boolean,
+  trailStyle: Settings['trailStyle'] = 'solid',
+  elevatedPeakAltM = 0,
+  endFraction = 1,
+  routeCategory: 'air' | 'rail' | 'road' | 'marine' = 'air',
 ) {
   if (path.length < 2) return;
   const segments =
     cam.mode === 'flat' ? splitAtDateLine(path) : [unwrapLongitudes(path)];
 
-  ctx.save();
-  ctx.strokeStyle = color;
-  ctx.lineWidth = widthPx;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  if (dashed) {
-    ctx.setLineDash([widthPx * 2.5, widthPx * 2]);
+  const drawPass = (
+    stroke: string,
+    w: number,
+    dashPattern: number[],
+    shadowBlurPx: number,
+    shadowColor: string,
+    useAltArc: boolean,
+  ) => {
+    ctx.save();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = w;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.setLineDash(dashPattern);
+    if (shadowBlurPx > 0) {
+      ctx.shadowBlur = shadowBlurPx;
+      ctx.shadowColor = shadowColor;
+    }
+
+    for (const seg of segments) {
+      if (seg.length < 2) continue;
+      ctx.beginPath();
+      let started = false;
+      const nPts = seg.length - 1;
+      for (let i = 0; i < seg.length; i++) {
+        const pt = seg[i]!;
+        const arcU = (i / Math.max(1, nPts)) * endFraction;
+        const alt = useAltArc
+          ? elevatedPeakAltM > 0
+            ? elevatedPeakAltM * (0.12 + 0.88 * Math.sin(Math.PI * Math.pow(arcU, 0.85)))
+            : cam.mode === 'globe'
+              ? 35000
+              : 0
+          : 0;
+        const proj = cam.project(pt, alt);
+        if (!proj.visible) {
+          started = false;
+          continue;
+        }
+        if (!started) {
+          ctx.moveTo(proj.x, proj.y);
+          started = true;
+        } else {
+          ctx.lineTo(proj.x, proj.y);
+        }
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+
+  if (trailStyle === 'cyan-glow') {
+    drawPass('rgba(255, 255, 255, 0.22)', Math.max(1, widthPx * 0.55), [], 0, 'transparent', false);
+    drawPass('rgba(34, 211, 238, 0.42)', widthPx * 2.1, [], 14, 'rgba(34, 211, 238, 0.78)', true);
+    drawPass('#ECFEFF', Math.max(1.6, widthPx * 0.85), [], 4, '#67E8F9', true);
+    return;
   }
 
-  for (const seg of segments) {
-    if (seg.length < 2) continue;
-    ctx.beginPath();
-    let started = false;
-    for (const pt of seg) {
-      const alt = cam.mode === 'globe' ? 35000 : 0;
-      const proj = cam.project(pt, alt);
-      if (!proj.visible) {
-        started = false;
-        continue;
-      }
-      if (!started) {
-        ctx.moveTo(proj.x, proj.y);
-        started = true;
-      } else {
-        ctx.lineTo(proj.x, proj.y);
-      }
-    }
-    ctx.stroke();
+  if (trailStyle === 'red-dashes' || (dashed && color.toUpperCase() === '#EF4444')) {
+    const dash = [Math.max(4, widthPx * 2.8), Math.max(3, widthPx * 2.3)];
+    drawPass('rgba(255, 225, 225, 0.25)', widthPx * 1.45, dash, 0, 'transparent', true);
+    drawPass(color, widthPx * 1.05, dash, 0, 'transparent', true);
+    return;
   }
-  ctx.restore();
+
+  if (routeCategory === 'rail') {
+    // Realistic railway sleeper casing + bright track line
+    drawPass('rgba(15, 23, 42, 0.5)', widthPx * 2.1, [], 0, 'transparent', false);
+    drawPass('rgba(255, 255, 255, 0.75)', widthPx * 1.5, [2, Math.max(4, widthPx * 2.2)], 0, 'transparent', false);
+    drawPass(color, Math.max(1.8, widthPx * 0.9), [], 0, 'transparent', false);
+    return;
+  }
+
+  if (routeCategory === 'road') {
+    // Realistic road corridor with crisp dark outline casing + bright route ribbon
+    drawPass('rgba(15, 23, 42, 0.36)', widthPx * 1.9, [], 0, 'transparent', false);
+    drawPass(color, widthPx * 1.08, dashed ? [widthPx * 2.5, widthPx * 2] : [], 3, 'rgba(255,255,255,0.35)', false);
+    return;
+  }
+
+  const dash = dashed ? [widthPx * 2.5, widthPx * 2] : [];
+  drawPass(color, widthPx, dash, 0, 'transparent', true);
 }
 
 function drawVehicleAndAvatars(
   ctx: CanvasRenderingContext2D,
   sample: TimelineSample,
   cam: CameraProjection,
+  settings: Settings,
   mediaSources?: DecodedMediaMap,
 ) {
   if (!sample.vehicleVisible) return;
-  const proj = cam.project(
-    sample.vehiclePoint,
-    cam.mode === 'globe' ? 60000 : 0,
-  );
+  const airAlt =
+    cam.mode === 'globe'
+      ? Math.max(60000, sample.vehicleAltitudeM)
+      : sample.vehicleAltitudeM;
+  const proj = cam.project(sample.vehiclePoint, airAlt);
   if (!proj.visible) return;
 
   const model = getVehicleModel(sample.modelId);
   const size = cam.vehicleScalePx;
+  const shadowStrength = settings.shadowStrength ?? 0.72;
+  const groundProj = cam.project(sample.vehiclePoint, 0);
 
   ctx.save();
-  ctx.translate(proj.x, proj.y);
 
-  // Draw vehicle unless Blank
-  if (!model.isBlank) {
-    ctx.save();
-    // Convert geographic bearing (0=North/up, 90=East/right) to canvas rotation
+  // Realistic altitude-dependent ground-projected shadow
+  if (!model.isBlank && model.id !== 'dot' && shadowStrength > 0.02 && groundProj.visible) {
+    const altFrac = clamp(sample.vehicleAltitudeM / 110_000, 0, 1);
     const angleRad = ((sample.vehicleHeadingDeg - 90) * Math.PI) / 180;
-    if (model.id !== 'dot' && model.id !== 'balloon') {
-      ctx.rotate(angleRad);
-    }
-
-    // Soft drop shadow
-    ctx.shadowColor = 'rgba(15, 23, 42, 0.35)';
-    ctx.shadowBlur = 8;
-    ctx.shadowOffsetY = 3;
-
-    if (model.id === 'dot') {
+    const sunShiftX = (6 + 18 * altFrac) * (size / 42);
+    const sunShiftY = (10 + 22 * altFrac) * (size / 42);
+    ctx.save();
+    ctx.translate(groundProj.x + sunShiftX, groundProj.y + sunShiftY);
+    ctx.rotate(angleRad);
+    ctx.globalAlpha = shadowStrength * (0.38 - 0.14 * altFrac);
+    ctx.fillStyle = '#030712';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, size * 0.48, size * 0.14, 0, 0, Math.PI * 2);
+    ctx.fill();
+    if (isAirVehicleModel(model.id)) {
       ctx.beginPath();
-      ctx.arc(0, 0, size * 0.38, 0, Math.PI * 2);
-      ctx.fillStyle = model.primaryColor;
-      ctx.fill();
-      ctx.lineWidth = 2.5;
-      ctx.strokeStyle = model.accentColor;
-      ctx.stroke();
-    } else if (model.category === 'aircraft') {
-      // Sleek airplane / helicopter / balloon silhouette pointing +X
-      if (model.id === 'balloon') {
-        ctx.beginPath();
-        ctx.arc(0, -size * 0.18, size * 0.34, 0, Math.PI * 2);
-        ctx.fillStyle = model.primaryColor;
-        ctx.fill();
-        ctx.fillStyle = model.accentColor;
-        ctx.fillRect(-size * 0.1, size * 0.2, size * 0.2, size * 0.16);
-      } else {
-        ctx.beginPath();
-        ctx.moveTo(size * 0.55, 0);
-        ctx.lineTo(size * 0.1, -size * 0.14);
-        ctx.lineTo(-size * 0.15, -size * 0.52);
-        ctx.lineTo(-size * 0.28, -size * 0.52);
-        ctx.lineTo(-size * 0.14, -size * 0.12);
-        ctx.lineTo(-size * 0.44, -size * 0.1);
-        ctx.lineTo(-size * 0.54, -size * 0.25);
-        ctx.lineTo(-size * 0.6, -size * 0.25);
-        ctx.lineTo(-size * 0.52, 0);
-        ctx.lineTo(-size * 0.6, size * 0.25);
-        ctx.lineTo(-size * 0.54, size * 0.25);
-        ctx.lineTo(-size * 0.44, size * 0.1);
-        ctx.lineTo(-size * 0.14, size * 0.12);
-        ctx.lineTo(-size * 0.28, size * 0.52);
-        ctx.lineTo(-size * 0.15, size * 0.52);
-        ctx.lineTo(size * 0.1, size * 0.14);
-        ctx.closePath();
-        ctx.fillStyle = model.primaryColor;
-        ctx.fill();
-        ctx.lineWidth = 1.5;
-        ctx.strokeStyle = model.accentColor;
-        ctx.stroke();
-      }
-    } else if (model.category === 'rail') {
-      drawRoundedRect(ctx, -size * 0.55, -size * 0.24, size * 1.1, size * 0.48, size * 0.16);
-      ctx.fillStyle = model.primaryColor;
-      ctx.fill();
-      ctx.strokeStyle = model.accentColor;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      ctx.fillStyle = '#E0F2FE';
-      drawRoundedRect(ctx, size * 0.18, -size * 0.16, size * 0.25, size * 0.32, 3);
-      ctx.fill();
-    } else if (model.category === 'boat') {
-      ctx.beginPath();
-      ctx.moveTo(size * 0.55, 0);
-      ctx.quadraticCurveTo(size * 0.15, -size * 0.28, -size * 0.45, -size * 0.2);
-      ctx.lineTo(-size * 0.45, size * 0.2);
-      ctx.quadraticCurveTo(size * 0.15, size * 0.28, size * 0.55, 0);
-      ctx.closePath();
-      ctx.fillStyle = model.primaryColor;
-      ctx.fill();
-      ctx.strokeStyle = model.accentColor;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-    } else {
-      // Road / walking vehicle silhouette pointing +X
-      drawRoundedRect(ctx, -size * 0.48, -size * 0.25, size * 0.96, size * 0.5, size * 0.16);
-      ctx.fillStyle = model.primaryColor;
-      ctx.fill();
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      // Windshield
-      ctx.fillStyle = model.accentColor;
-      drawRoundedRect(ctx, size * 0.05, -size * 0.18, size * 0.24, size * 0.36, 3);
+      ctx.ellipse(-size * 0.06, 0, size * 0.14, size * 0.56, 0, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
+  }
+
+  ctx.translate(proj.x, proj.y);
+
+  // Draw real 3D PBR GLB vehicle sprite via Three.js WebGL (identical in Preview & Export!)
+  if (!model.isBlank) {
+    const spriteCanvas = renderVehicleSprite3D({
+      modelId: sample.modelId,
+      colorOverride: settings.vehicleColor,
+      headingDeg: sample.vehicleHeadingDeg,
+      rollDeg: sample.vehicleRollDeg,
+      pitchDeg: sample.vehiclePitchDeg,
+      cameraPitchDeg: cam.pitchDeg ?? 80,
+    });
+
+    if (spriteCanvas) {
+      const spriteDrawSize = size * 1.65;
+      ctx.drawImage(
+        spriteCanvas,
+        -spriteDrawSize / 2,
+        -spriteDrawSize / 2,
+        spriteDrawSize,
+        spriteDrawSize,
+      );
+    } else {
+      // Deterministic Canvas2D shaded fallback for headless Node Vitest runs without WebGL
+      ctx.save();
+      const angleRad = ((sample.vehicleHeadingDeg - 90) * Math.PI) / 180;
+      if (model.id !== 'dot') {
+        ctx.rotate(angleRad);
+      }
+      const bankScale = clamp(Math.cos((sample.vehicleRollDeg * Math.PI) / 180), 0.72, 1);
+      ctx.scale(1, bankScale);
+
+      const primary = settings.vehicleColor || model.primaryColor;
+      if (model.id === 'dot') {
+        ctx.beginPath();
+        ctx.arc(0, 0, size * 0.38, 0, Math.PI * 2);
+        ctx.fillStyle = primary;
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = model.accentColor;
+        ctx.stroke();
+      } else if (isAirVehicleModel(model.id)) {
+        ctx.beginPath();
+        ctx.moveTo(size * 0.58, 0);
+        ctx.lineTo(size * 0.12, -size * 0.12);
+        ctx.lineTo(-size * 0.18, -size * 0.56);
+        ctx.lineTo(-size * 0.32, -size * 0.56);
+        ctx.lineTo(-size * 0.14, -size * 0.1);
+        ctx.lineTo(-size * 0.46, -size * 0.08);
+        ctx.lineTo(-size * 0.58, -size * 0.24);
+        ctx.lineTo(-size * 0.64, -size * 0.24);
+        ctx.lineTo(-size * 0.54, 0);
+        ctx.lineTo(-size * 0.64, size * 0.24);
+        ctx.lineTo(-size * 0.58, size * 0.24);
+        ctx.lineTo(-size * 0.46, size * 0.08);
+        ctx.lineTo(-size * 0.14, size * 0.1);
+        ctx.lineTo(-size * 0.32, size * 0.56);
+        ctx.lineTo(-size * 0.18, size * 0.56);
+        ctx.lineTo(size * 0.12, size * 0.12);
+        ctx.closePath();
+        ctx.fillStyle = primary;
+        ctx.fill();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = model.accentColor;
+        ctx.stroke();
+      } else {
+        drawRoundedRect(ctx, -size * 0.48, -size * 0.25, size * 0.96, size * 0.5, size * 0.16);
+        ctx.fillStyle = primary;
+        ctx.fill();
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
   }
 
   // Avatars rendered circularly above vehicle (or centered on anchor if vehicle is blank!)
@@ -861,7 +1125,9 @@ function drawStopsAndLabels(
     ctx.restore();
   }
 
-  // Draw labels with collision culling
+  // Draw labels with smart 4-direction stagger collision avoidance
+  const chipTheme = settings.chipTheme ?? 'auto';
+  const useDarkChip = chipTheme === 'dark' || (chipTheme === 'auto' && style.dark);
   if (settings.label !== 'none' || showAllLabels) {
     ctx.save();
     ctx.font = '600 12px Inter, system-ui, sans-serif';
@@ -876,28 +1142,99 @@ function drawStopsAndLabels(
           ? `${iso2ToFlagEmoji(stop.iso2)} `
           : '';
       const text = `${flagPrefix}${stop.label || stop.name}`;
-      const tw = ctx.measureText(text).width + 16;
-      const th = 24;
-      const bx = clamp(proj.x - tw / 2, 8, Math.max(8, width - tw - 8));
-      const by = clamp(proj.y - 34, 8, Math.max(8, height - th - 8));
+      const tw = ctx.measureText(text).width + 18;
+      const th = 25;
 
-      if (overlaps({ x: bx, y: by, w: tw, h: th })) continue;
-      occupiedBoxes.push({ x: bx, y: by, w: tw, h: th });
+      // Try candidate offsets around the pin so nearby hubs (e.g. Bengaluru & Chennai) never collide
+      const candidates = [
+        { x: proj.x - tw / 2, y: proj.y - 36 },
+        { x: proj.x + 12, y: proj.y - 12 },
+        { x: proj.x - tw / 2, y: proj.y + 14 },
+        { x: proj.x - tw - 12, y: proj.y - 12 },
+      ];
+      let chosen: { x: number; y: number } | null = null;
+      for (const c of candidates) {
+        const bx = clamp(c.x, 8, Math.max(8, width - tw - 8));
+        const by = clamp(c.y, 8, Math.max(8, height - th - 8));
+        if (!overlaps({ x: bx, y: by, w: tw, h: th })) {
+          chosen = { x: bx, y: by };
+          occupiedBoxes.push({ x: bx, y: by, w: tw, h: th });
+          break;
+        }
+      }
+      if (!chosen) continue;
 
-      drawRoundedRect(ctx, bx, by, tw, th, 8);
-      ctx.fillStyle = style.dark
-        ? 'rgba(25, 36, 56, 0.92)'
-        : 'rgba(255, 255, 255, 0.94)';
+      drawRoundedRect(ctx, chosen.x, chosen.y, tw, th, 8);
+      ctx.fillStyle = useDarkChip
+        ? 'rgba(20, 24, 32, 0.86)'
+        : 'rgba(241, 245, 249, 0.94)';
       ctx.fill();
-      ctx.strokeStyle = style.dark ? '#34435A' : '#D8E2EF';
+      ctx.strokeStyle = useDarkChip ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.08)';
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      ctx.fillStyle = style.dark ? '#F1F5F9' : '#202D40';
+      ctx.fillStyle = useDarkChip ? '#F8FAFC' : '#0F172A';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(text, bx + tw / 2, by + th / 2);
+      ctx.fillText(text, chosen.x + tw / 2, chosen.y + th / 2);
     }
+
+    // Arrival delta sub-label (+2063 km) matching Reference A
+    if (
+      settings.badgeStyle === 'arrival-delta' &&
+      !sample.isTeaserFrame &&
+      plan.stops.length >= 2 &&
+      sample.passedStopIndices.includes(plan.stops.length - 1) &&
+      (!sample.recapActive || sample.recapProgress < 0.25)
+    ) {
+      const destStop = plan.stops[plan.stops.length - 1]!;
+      const dp = cam.project(destStop.point, 0);
+      if (dp.visible) {
+        const val =
+          settings.units === 'mi'
+            ? `${Math.round(plan.totalDistanceM / 1609.344)} mi`
+            : `${Math.round(plan.totalDistanceM / 1000)} km`;
+        const deltaText = `+${val}`;
+        ctx.font = '700 12px Inter, system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = 'rgba(0,0,0,0.55)';
+        ctx.fillText(deltaText, dp.x + 1, dp.y + 19);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillText(deltaText, dp.x, dp.y + 18);
+      }
+    }
+
+    // Country anchor badge during initial globe establishment on satellite-flyover
+    if (
+      settings.presetId === 'satellite-flyover' &&
+      sample.activeShot.kind === 'opening' &&
+      !sample.isTeaserFrame &&
+      plan.stops[0]?.country
+    ) {
+      const opU =
+        (sample.timeMs - sample.activeShot.startMs) /
+        Math.max(1, sample.activeShot.endMs - sample.activeShot.startMs);
+      if (opU > 0.15 && opU < 0.92) {
+        const s0 = plan.stops[0]!;
+        const sp = cam.project(s0.point, 35000);
+        if (sp.visible) {
+          const cText = `${s0.iso2 ? iso2ToFlagEmoji(s0.iso2) + ' ' : ''}${s0.country}`;
+          const cw = ctx.measureText(cText).width + 18;
+          const cx = clamp(sp.x - cw / 2, 12, width - cw - 12);
+          const cy = clamp(sp.y + 58, 12, height - 42);
+          ctx.globalAlpha = clamp(1 - Math.max(0, (opU - 0.72) / 0.2), 0, 1);
+          drawRoundedRect(ctx, cx, cy, cw, 24, 8);
+          ctx.fillStyle = 'rgba(20, 24, 32, 0.86)';
+          ctx.fill();
+          ctx.fillStyle = '#F8FAFC';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(cText, cx + cw / 2, cy + 12);
+          ctx.globalAlpha = 1;
+        }
+      }
+    }
+
     ctx.restore();
   }
 }
@@ -1015,6 +1352,7 @@ function drawHud(
   ctx: CanvasRenderingContext2D,
   plan: TimelinePlan,
   sample: TimelineSample,
+  cam: CameraProjection,
   style: MapStylePreset,
   width: number,
   height: number,
@@ -1022,8 +1360,43 @@ function drawHud(
   const { settings } = plan;
   const safeX = Math.round(width * 0.04);
   const safeY = Math.round(height * 0.05);
+  const badgeStyle = settings.badgeStyle ?? 'none';
 
-  if (settings.units !== 'off') {
+  // Tracked red KM pill (Reference B dark-tracker)
+  if (badgeStyle === 'red-pill' && settings.units !== 'off') {
+    const showPill =
+      sample.isTeaserFrame ||
+      (sample.activeShot.kind !== 'opening' &&
+        (!sample.recapActive || sample.recapProgress < 0.08));
+    if (showPill) {
+      const proj = cam.project(sample.vehiclePoint, 0);
+      if (proj.visible) {
+        const kmVal = Math.round(
+          settings.units === 'mi'
+            ? sample.distanceTravelledM / 1609.344
+            : sample.distanceTravelledM / 1000,
+        );
+        const unitStr = settings.units === 'mi' ? 'MI' : 'KM';
+        const pillText = `${kmVal} ${unitStr}`;
+        ctx.save();
+        ctx.font = '800 12px Inter, system-ui, sans-serif';
+        const pw = ctx.measureText(pillText).width + 18;
+        const ph = 24;
+        const px = clamp(proj.x - pw / 2, 10, width - pw - 10);
+        const py = clamp(proj.y + cam.vehicleScalePx * 0.72, 10, height - ph - 12);
+        const fade = sample.recapActive ? clamp(1 - sample.recapProgress / 0.08, 0, 1) : 1;
+        ctx.globalAlpha = fade;
+        drawRoundedRect(ctx, px, py, pw, ph, 12);
+        ctx.fillStyle = '#EF4444';
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(pillText, px + pw / 2, py + ph / 2);
+        ctx.restore();
+      }
+    }
+  } else if (badgeStyle === 'none' && settings.units !== 'off') {
     const label = formatDistance(sample.distanceTravelledM, settings.units);
     ctx.save();
     ctx.font = '700 15px Inter, system-ui, sans-serif';
@@ -1122,157 +1495,20 @@ function drawActiveMediaOverlays(
   height: number,
   mediaSources?: DecodedMediaMap,
 ) {
-  for (const active of sample.activeMedia) {
-    const m: Media = active.media;
-    const src =
-      m.kind === 'video'
-        ? mediaSources?.videos.get(m.assetId) ??
-          mediaSources?.images.get(m.assetId)
-        : mediaSources?.images.get(m.assetId);
-
-    if (m.layout === 'full') {
-      ctx.save();
-      ctx.fillStyle = '#0F172A';
-      ctx.fillRect(0, 0, width, height);
-      if (src) {
-        drawCoveredMedia(ctx, src, 0, 0, width, height, m.zoom);
-      }
-      ctx.restore();
-      continue;
-    }
-
-    if (m.layout === 'blend') {
-      const edge = m.edge ?? (plan.settings.ratio === '9:16' ? 'top' : 'left');
-      const isHoriz = edge === 'left' || edge === 'right';
-      const panelW = isHoriz ? Math.round(width * 0.45) : width;
-      const panelH = isHoriz ? height : Math.round(height * 0.45);
-      const px = edge === 'right' ? width - panelW : 0;
-      const py = edge === 'bottom' ? height - panelH : 0;
-
-      // Render into offscreen/temp or clip with inner 15% alpha gradient fade
-      const tmp =
-        typeof OffscreenCanvas !== 'undefined'
-          ? new OffscreenCanvas(panelW, panelH)
-          : document.createElement('canvas');
-      if ('width' in tmp) {
-        tmp.width = panelW;
-        tmp.height = panelH;
-      }
-      const tctx = tmp.getContext('2d') as CanvasRenderingContext2D | null;
-      if (tctx) {
-        if (src) {
-          drawCoveredMedia(tctx, src, 0, 0, panelW, panelH, m.zoom);
-        } else {
-          tctx.fillStyle = '#1E293B';
-          tctx.fillRect(0, 0, panelW, panelH);
-        }
-        // Fade alpha across the inner 15% of frame width or height
-        tctx.globalCompositeOperation = 'destination-in';
-        const grad = isHoriz
-          ? tctx.createLinearGradient(
-              edge === 'left' ? 0 : panelW,
-              0,
-              edge === 'left' ? panelW : 0,
-              0,
-            )
-          : tctx.createLinearGradient(
-              0,
-              edge === 'top' ? 0 : panelH,
-              0,
-              edge === 'top' ? panelH : 0,
-            );
-        const fadeSize = isHoriz ? (width * 0.15) / panelW : (height * 0.15) / panelH;
-        const stopPos = clamp(1 - fadeSize, 0.4, 0.95);
-        grad.addColorStop(0, 'rgba(0,0,0,1)');
-        grad.addColorStop(stopPos, 'rgba(0,0,0,1)');
-        grad.addColorStop(1, 'rgba(0,0,0,0)');
-        tctx.fillStyle = grad;
-        tctx.fillRect(0, 0, panelW, panelH);
-        ctx.drawImage(tmp as CanvasImageSource, px, py);
-      }
-      continue;
-    }
-
-    // 'photo' or 'pip'
-    const boxW = Math.round(Math.min(width, height) * (m.layout === 'pip' ? 0.34 : 0.32));
-    const boxH = Math.round(boxW * 0.72);
-    const inset = Math.round(Math.min(width, height) * 0.05);
-
-    let bx = inset;
-    let by = inset;
-    if (m.anchor === 'auto' && active.stopIndex !== null && active.stopIndex !== undefined) {
-      const stop = plan.stops[active.stopIndex];
-      if (stop) {
-        const sp = cam.project(stop.point);
-        bx = clamp(sp.x - boxW / 2, inset, width - boxW - inset);
-        const aboveY = sp.y - boxH - 28;
-        by = aboveY >= inset ? aboveY : clamp(sp.y + 24, inset, height - boxH - inset);
-      }
-    } else if (typeof m.anchor === 'number') {
-      const col = m.anchor % 3;
-      const row = Math.floor(m.anchor / 3);
-      bx =
-        col === 0
-          ? inset
-          : col === 1
-            ? (width - boxW) / 2
-            : width - boxW - inset;
-      by =
-        row === 0
-          ? inset
-          : row === 1
-            ? (height - boxH) / 2
-            : height - boxH - inset;
-    }
-
-    ctx.save();
-    // Apply effect animation (fade / bounce)
-    if (m.effect === 'fade') {
-      ctx.globalAlpha = clamp(active.progress * 4, 0, 1);
-    } else if (m.effect === 'bounce') {
-      const s = 0.85 + 0.15 * Math.sin(clamp(active.progress * 3, 0, 1) * Math.PI * 0.5);
-      ctx.translate(bx + boxW / 2, by + boxH / 2);
-      ctx.scale(s, s);
-      ctx.translate(-(bx + boxW / 2), -(by + boxH / 2));
-    }
-
-    ctx.shadowColor = 'rgba(15, 23, 42, 0.35)';
-    ctx.shadowBlur = 16;
-    drawRoundedRect(ctx, bx, by, boxW, boxH, 12);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fill();
-    ctx.clip();
-    if (src) {
-      drawCoveredMedia(ctx, src, bx, by, boxW, boxH, m.zoom);
-    } else {
-      ctx.fillStyle = '#1E293B';
-      ctx.fillRect(bx, by, boxW, boxH);
-      ctx.fillStyle = '#94A3B8';
-      ctx.font = '600 12px Inter, system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(m.kind === 'video' ? 'Video Clip' : 'Photo', bx + boxW / 2, by + boxH / 2);
-    }
-    ctx.restore();
-  }
+  renderMediaOverlaysWithTransitions(
+    ctx,
+    plan,
+    sample.activeMedia,
+    cam,
+    width,
+    height,
+    mediaSources,
+  );
 }
 
-function drawCoveredMedia(
-  ctx: CanvasRenderingContext2D,
-  src: CanvasImageSource & { width?: number; height?: number; videoWidth?: number; videoHeight?: number },
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  zoom = 1,
-) {
-  const sw = (src as { videoWidth?: number }).videoWidth ?? Number(src.width ?? w);
-  const sh = (src as { videoHeight?: number }).videoHeight ?? Number(src.height ?? h);
-  if (!sw || !sh) return;
-  const scale = Math.max(w / sw, h / sh) * Math.max(1, zoom);
-  const dw = sw * scale;
-  const dh = sh * scale;
-  ctx.drawImage(src, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+function formatSpaceThousands(n: number): string {
+  const s = String(Math.round(n));
+  return s.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 }
 
 function drawRecapOverlay(
@@ -1284,6 +1520,64 @@ function drawRecapOverlay(
 ) {
   if (!sample.recapActive) return;
   const { recap, units } = plan.settings;
+  const distValNum =
+    units === 'mi'
+      ? sample.recapDisplayDistanceM / 1609.344
+      : sample.recapDisplayDistanceM / 1000;
+  const tripUnitLabel = plan.compiledLegs.every((l) => isAirVehicleModel(l.modelId))
+    ? 'FLIGHTS'
+    : 'TRIPS';
+
+  if (recap.layout === 'bottom-strip') {
+    const enterT = smoothstep(0.05, 0.22, sample.recapProgress);
+    if (enterT <= 0.01) return;
+    const barW = Math.min(width * 0.82, 480);
+    const barH = 66;
+    const bx = (width - barW) / 2;
+    const by = height - barH - Math.round(height * 0.045) + (1 - enterT) * 24;
+
+    ctx.save();
+    ctx.globalAlpha = enterT;
+    drawRoundedRect(ctx, bx, by, barW, barH, 12);
+    ctx.fillStyle = 'rgba(18, 22, 29, 0.86)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    const cols = [
+      { value: String(sample.recapStats.places), label: 'PLACES' },
+      { value: String(sample.recapStats.trips), label: tripUnitLabel },
+      { value: String(sample.recapStats.countries), label: 'COUNTRIES' },
+      {
+        value: formatSpaceThousands(distValNum),
+        label: units === 'mi' ? 'MI' : 'KM',
+      },
+    ];
+    const cellW = barW / 4;
+    cols.forEach((col, idx) => {
+      const cx = bx + idx * cellW + cellW / 2;
+      if (idx > 0) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+        ctx.beginPath();
+        ctx.moveTo(bx + idx * cellW, by + 14);
+        ctx.lineTo(bx + idx * cellW, by + barH - 14);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 21px Inter, system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(col.value, cx, by + 26);
+
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
+      ctx.font = '600 9.5px Inter, system-ui, sans-serif';
+      ctx.fillText(col.label, cx, by + 48);
+    });
+    ctx.restore();
+    return;
+  }
+
   const stats =
     recap.custom && recap.custom.length > 0
       ? recap.custom
@@ -1294,8 +1588,8 @@ function drawRecapOverlay(
           {
             value:
               units === 'off'
-                ? `${Math.round(sample.recapStats.distanceM / 1000)} km`
-                : formatDistance(sample.recapStats.distanceM, units),
+                ? `${Math.round(sample.recapDisplayDistanceM / 1000)} km`
+                : formatDistance(sample.recapDisplayDistanceM, units),
             label: 'Distance',
           },
         ];
@@ -1417,15 +1711,24 @@ function drawCreditsAndWatermark(
 
   // Brand watermark (only in movie frames when hideLogo is false)
   if (showWatermark && !plan.settings.hideLogo) {
-    const brand = 'AtlasCut Travel Studio';
-    ctx.font = '700 11px Inter, system-ui, sans-serif';
-    const bw = ctx.measureText(brand).width + 16;
-    drawRoundedRect(ctx, width - safeX - bw, height - safeY - 24, bw, 24, 8);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-    ctx.fill();
-    ctx.fillStyle = '#202D40';
-    ctx.textAlign = 'center';
-    ctx.fillText(brand, width - safeX - bw / 2, height - safeY - 12);
+    if (plan.settings.presetId && plan.settings.presetId !== 'classic') {
+      const brand = 'AtlasCut';
+      ctx.font = '700 13px Inter, system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(brand, width - safeX, height - safeY);
+    } else {
+      const brand = 'AtlasCut Travel Studio';
+      ctx.font = '700 11px Inter, system-ui, sans-serif';
+      const bw = ctx.measureText(brand).width + 16;
+      drawRoundedRect(ctx, width - safeX - bw, height - safeY - 24, bw, 24, 8);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.fill();
+      ctx.fillStyle = '#202D40';
+      ctx.textAlign = 'center';
+      ctx.fillText(brand, width - safeX - bw / 2, height - safeY - 12);
+    }
   }
   ctx.restore();
 }
@@ -1446,6 +1749,7 @@ export function renderProjectFrame(
   const style = getMapStyle(project.settings.styleId);
   const cam = buildCameraProjection(plan, sample, width, height, {
     freeViewport: opts.freeViewport,
+    projectGround: opts.projectGround,
   });
 
   // 1-2. Basemap + region fills
@@ -1463,17 +1767,47 @@ export function renderProjectFrame(
 
   // 3. Completed path + active partial line
   const lineWidthPx = Math.max(1.5, Math.min(width, height) * 0.005 * project.settings.lineWidth);
-  for (const path of sample.completedLegPaths) {
+  const trailStyle =
+    project.settings.trailStyle ?? (project.settings.dashed ? 'dashed' : 'solid');
+  const classifyRouteCat = (mId: string): 'air' | 'rail' | 'road' | 'marine' => {
+    if (isAirVehicleModel(mId)) return 'air';
+    if (isMarineVehicleModel(mId)) return 'marine';
+    if (mId === 'train' || mId === 'fast-train' || mId === 'metro') return 'rail';
+    return 'road';
+  };
+  let completedDistM = 0;
+  for (let li = 0; li < sample.completedLegPaths.length; li++) {
+    const legMeta = plan.compiledLegs[li];
+    completedDistM += legMeta?.totalDistanceM ?? 0;
+    const peakAlt =
+      legMeta && isAirVehicleModel(legMeta.modelId)
+        ? clamp((legMeta.totalDistanceM / 1000) * 65, 18_000, 130_000)
+        : 0;
     drawRoutePolyline(
       ctx,
-      path,
+      sample.completedLegPaths[li]!,
       cam,
       project.settings.lineColor,
       lineWidthPx,
       project.settings.dashed,
+      trailStyle,
+      peakAlt,
+      1,
+      legMeta ? classifyRouteCat(legMeta.modelId) : 'air',
     );
   }
   if (sample.activeLegPartialPath.length >= 2) {
+    const activeLeg =
+      sample.activeLegIndex !== null ? plan.compiledLegs[sample.activeLegIndex] : undefined;
+    const peakAlt =
+      activeLeg && isAirVehicleModel(activeLeg.modelId)
+        ? clamp((activeLeg.totalDistanceM / 1000) * 65, 18_000, 130_000)
+        : 0;
+    const activeLegTravelledM = Math.max(0, sample.distanceTravelledM - completedDistM);
+    const endFrac =
+      activeLeg && activeLeg.totalDistanceM > 0
+        ? clamp(activeLegTravelledM / activeLeg.totalDistanceM, 0, 1)
+        : 1;
     drawRoutePolyline(
       ctx,
       sample.activeLegPartialPath,
@@ -1481,11 +1815,15 @@ export function renderProjectFrame(
       project.settings.lineColor,
       lineWidthPx,
       project.settings.dashed,
+      trailStyle,
+      peakAlt,
+      endFrac,
+      activeLeg ? classifyRouteCat(activeLeg.modelId) : 'air',
     );
   }
 
   // 4. Vehicle model + avatars + weather
-  drawVehicleAndAvatars(ctx, sample, cam, opts.mediaSources);
+  drawVehicleAndAvatars(ctx, sample, cam, project.settings, opts.mediaSources);
   if (isMovie) {
     drawWeatherParticles(ctx, sample, width, height, opts.reducedMotion);
   }
@@ -1496,7 +1834,7 @@ export function renderProjectFrame(
 
   if (isMovie) {
     // 6. HUD (distance & elevation)
-    drawHud(ctx, plan, sample, style, width, height);
+    drawHud(ctx, plan, sample, cam, style, width, height);
 
     // 7. Media overlays (intro, outro, stop photos/videos)
     drawActiveMediaOverlays(

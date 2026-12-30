@@ -72,7 +72,7 @@ function fitViewportForBounds(
   const spanLat = Math.max(0.5, maxLat - minLat);
   const zx = Math.log2((width * 0.72) / ((spanLng / 360) * 512));
   const zy = Math.log2((height * 0.65) / ((spanLat / 170) * 512));
-  const zoom = Math.max(0.8, Math.min(10, Math.min(zx, zy)));
+  const zoom = Math.max(-2, Math.min(10, Math.min(zx, zy)));
   return { center: [centerLng, centerLat], zoom };
 }
 
@@ -118,13 +118,15 @@ export const CanvasStage: React.FC<{
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapHostRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<maplibregl.Map | null>(null);
+  const lastAppliedProjRef = useRef<string>('');
+  const lastAppliedTerrainRef = useRef<string>('');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [size, setSize] = useState({ width: 680, height: 820 });
   const [mapReady, setMapReady] = useState(false);
   const [freeViewport, setFreeViewport] = useState<{
     center: [number, number];
     zoom: number;
-  }>({ center: [10, 32], zoom: 1.8 });
+  }>({ center: [0, 0], zoom: 0.4 });
 
   useEffect(() => {
     void detectBackendCapabilities();
@@ -153,7 +155,7 @@ export const CanvasStage: React.FC<{
   const [dragState, setDragState] = useState<
     | null
     | { kind: 'pan'; startX: number; startY: number; startCenter: [number, number] }
-    | { kind: 'bend'; legId: string; legIndex: number }
+    | { kind: 'bend'; legId: string; legIndex: number; tHandle: number }
   >(null);
 
   const searchResults = useMemo(
@@ -180,7 +182,9 @@ export const CanvasStage: React.FC<{
   // Re-center viewport when stops change from 0 -> 1 or 1 -> 2
   const stopCount = project.stops.length;
   useEffect(() => {
-    if (stopCount === 1) {
+    if (!stopCount) {
+      setFreeViewport({center:[0,0], zoom:Math.log2(Math.min(size.width,size.height)/512)});
+    } else if (stopCount === 1) {
       const p = project.stops[0]!.point;
       setFreeViewport({ center: [p[0], p[1]], zoom: 4.5 });
     } else if (stopCount >= 2) {
@@ -188,7 +192,7 @@ export const CanvasStage: React.FC<{
         fitViewportForBounds(plan.allBounds, size.width, size.height),
       );
     }
-  }, [stopCount, project.id]);
+  }, [stopCount, project.id, size.width, size.height]);
 
   // Register thumbnail capture for Draft listing (composites MapLibre + overlay canvas)
   useEffect(() => {
@@ -299,14 +303,21 @@ export const CanvasStage: React.FC<{
 
   const styleUrl = useMemo(
     () =>
-      webglStatus === 'ok' && backendTilesEnabled && project.settings.mode === 'flat'
+      webglStatus === 'ok' && backendTilesEnabled
         ? resolveMapLibreStyleUrl(
             project.settings.styleId,
             true,
             project.settings.terrain,
+            project.settings.terrainExaggeration ?? 1.5,
           )
         : null,
-    [webglStatus, backendTilesEnabled, project.settings.mode, project.settings.styleId, project.settings.terrain],
+    [
+      webglStatus,
+      backendTilesEnabled,
+      project.settings.styleId,
+      project.settings.terrain,
+      project.settings.terrainExaggeration,
+    ],
   );
 
   // Mount & maintain MapLibre GL JS basemap when MapTiler key & WebGL are active
@@ -398,6 +409,38 @@ export const CanvasStage: React.FC<{
     );
     const map = mapInstanceRef.current;
     if (map && camForMap.mapView) {
+      const targetProj = camForMap.mode === 'globe' ? 'globe' : 'mercator';
+      if (
+        lastAppliedProjRef.current !== targetProj &&
+        map.isStyleLoaded() &&
+        typeof map.setProjection === 'function'
+      ) {
+        try {
+          map.setProjection({ type: targetProj });
+          lastAppliedProjRef.current = targetProj;
+        } catch {
+          // ignore unsupported projection state
+        }
+      }
+      const targetTerrainKey = project.settings.terrain
+        ? `on:${project.settings.terrainExaggeration ?? 1.5}`
+        : 'off';
+      if (
+        lastAppliedTerrainRef.current !== targetTerrainKey &&
+        map.isStyleLoaded() &&
+        project.settings.terrain &&
+        map.getSource('atlascut-terrain')
+      ) {
+        try {
+          map.setTerrain({
+            source: 'atlascut-terrain',
+            exaggeration: project.settings.terrainExaggeration ?? 1.5,
+          });
+          lastAppliedTerrainRef.current = targetTerrainKey;
+        } catch {
+          // ignore transient terrain source load
+        }
+      }
       map.jumpTo({
         center: [camForMap.mapView.centerLng, camForMap.mapView.centerLat],
         zoom: camForMap.mapView.zoom,
@@ -410,7 +453,10 @@ export const CanvasStage: React.FC<{
     ctx.scale(dpr, dpr);
 
     const useLiveMapLayer = Boolean(
-      map && mapReady && project.settings.mode === 'flat' && !getMapStyle(project.settings.styleId).chromakey,
+      map &&
+        mapReady &&
+        camForMap.mode !== 'globe' &&
+        !getMapStyle(project.settings.styleId).chromakey,
     );
 
     renderProjectFrame(ctx, project, plan, timeToRender, {
@@ -424,6 +470,15 @@ export const CanvasStage: React.FC<{
           ? freeViewport
           : undefined,
       transparentBasemap: useLiveMapLayer,
+      projectGround:
+        useLiveMapLayer && map && camForMap.mode === 'flyover'
+          ? (pt) => {
+              const px = map.project([pt[0], pt[1]]);
+              return Number.isFinite(px.x) && Number.isFinite(px.y)
+                ? { x: px.x, y: px.y }
+                : null;
+            }
+          : undefined,
     });
 
     // In Edit mode, draw interactive route bend midpoints & in-progress drawn path
@@ -437,21 +492,26 @@ export const CanvasStage: React.FC<{
         { freeViewport },
       );
 
-      // Leg bend handles
+      // Multi-point interactive leg bend handles (25%, 50%, 75%)
       for (const leg of plan.compiledLegs) {
-        const midPt =
-          leg.sampledPath[Math.floor(leg.sampledPath.length / 2)] ??
-          leg.sampledPath[0];
-        if (!midPt) continue;
-        const proj = cam.project(midPt);
-        if (!proj.visible) continue;
-        ctx.beginPath();
-        ctx.arc(proj.x, proj.y, 6, 0, Math.PI * 2);
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = '#2563C9';
-        ctx.stroke();
+        for (const frac of [0.25, 0.5, 0.75]) {
+          const idxPt = Math.min(
+            leg.sampledPath.length - 1,
+            Math.max(0, Math.round((leg.sampledPath.length - 1) * frac)),
+          );
+          const midPt = leg.sampledPath[idxPt];
+          if (!midPt) continue;
+          const proj = cam.project(midPt);
+          if (!proj.visible) continue;
+          const isMid = frac === 0.5;
+          ctx.beginPath();
+          ctx.arc(proj.x, proj.y, isMid ? 6.5 : 4.5, 0, Math.PI * 2);
+          ctx.fillStyle = isMid ? '#FFFFFF' : '#E0F2FE';
+          ctx.fill();
+          ctx.lineWidth = isMid ? 2.2 : 1.8;
+          ctx.strokeStyle = '#2563C9';
+          ctx.stroke();
+        }
       }
 
       // Draw-path preview
@@ -564,19 +624,23 @@ export const CanvasStage: React.FC<{
       }
     }
 
-    // Check if user grabbed a leg midpoint handle to bend route
+    // Check if user grabbed any interactive curve/bend handle on a leg (25%, 50%, 75%)
     if (project.settings.mode === 'flat') {
       for (let i = 0; i < plan.compiledLegs.length; i++) {
         const leg = plan.compiledLegs[i]!;
-        const midPt =
-          leg.sampledPath[Math.floor(leg.sampledPath.length / 2)] ??
-          leg.sampledPath[0];
-        if (!midPt) continue;
-        const proj = cam.project(midPt);
-        if (proj.visible && Math.hypot(proj.x - px, proj.y - py) < 14) {
-          setDragState({ kind: 'bend', legId: leg.id, legIndex: i });
-          e.currentTarget.setPointerCapture(e.pointerId);
-          return;
+        for (const frac of [0.5, 0.25, 0.75]) {
+          const idxPt = Math.min(
+            leg.sampledPath.length - 1,
+            Math.max(0, Math.round((leg.sampledPath.length - 1) * frac)),
+          );
+          const handlePt = leg.sampledPath[idxPt];
+          if (!handlePt) continue;
+          const proj = cam.project(handlePt);
+          if (proj.visible && Math.hypot(proj.x - px, proj.y - py) < 14) {
+            setDragState({ kind: 'bend', legId: leg.id, legIndex: i, tHandle: frac });
+            e.currentTarget.setPointerCapture(e.pointerId);
+            return;
+          }
         }
       }
       setDragState({
@@ -621,14 +685,15 @@ export const CanvasStage: React.FC<{
       if (!leg) return;
       const startPt = leg.path[0]!;
       const endPt = leg.path[leg.path.length - 1]!;
-      // Quadratic bezier bend through dragged midpoint
+      const th = dragState.tHandle || 0.5;
+      const denom = Math.max(0.05, 2 * (1 - th) * th);
+      const invTh = 1 - th;
+      const cx = (pt[0] - invTh * invTh * startPt[0] - th * th * endPt[0]) / denom;
+      const cy = (pt[1] - invTh * invTh * startPt[1] - th * th * endPt[1]) / denom;
       const bentPath: Point[] = [];
-      for (let i = 0; i <= 24; i++) {
-        const t = i / 24;
+      for (let i = 0; i <= 32; i++) {
+        const t = i / 32;
         const inv = 1 - t;
-        // Control point so midpoint passes through pt at t=0.5
-        const cx = 2 * pt[0] - 0.5 * (startPt[0] + endPt[0]);
-        const cy = 2 * pt[1] - 0.5 * (startPt[1] + endPt[1]);
         bentPath.push([
           inv * inv * startPt[0] + 2 * inv * t * cx + t * t * endPt[0],
           inv * inv * startPt[1] + 2 * inv * t * cy + t * t * endPt[1],
@@ -718,19 +783,19 @@ export const CanvasStage: React.FC<{
               position: 'absolute',
               top: 13,
               left: 13,
-              width: 'min(268px, calc(100% - 215px))',
+              width: 'min(268px, calc(100% - 245px))',
               zIndex: 15,
               display: 'flex',
               flexDirection: 'column',
               gap: 8,
             }}
           >
-            <div className="floating-control" style={{ padding: '6px 10px', display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div className="floating-control geo-search" style={{ padding: '6px 10px', display: 'flex', alignItems: 'center', gap: 8 }}>
               <Search size={16} strokeWidth={1.8} color="var(--muted)" />
               <input
                 type="text"
                 aria-label="Search map places"
-                placeholder="Search map or coordinates..."
+                placeholder="Search city, place, or coordinates"
                 value={mapSearch}
                 onFocus={() => setSearchOpen(true)}
                 onChange={(e) => {
@@ -796,7 +861,7 @@ export const CanvasStage: React.FC<{
                   title="Draw custom path on map"
                 >
                   <Spline size={16} strokeWidth={1.8} />
-                  <span>Draw</span>
+                  <span>Draw path</span>
                 </button>
               ) : (
                 <div className="floating-control" style={{ display: 'flex', gap: 6, padding: 4 }}>
@@ -899,7 +964,7 @@ export const CanvasStage: React.FC<{
                 aria-expanded={signPaletteOpen}
               >
                 <Signpost size={18} strokeWidth={1.8} />
-                <span>Signs</span>
+                <span>Map signs</span>
               </button>
             </div>
 
@@ -993,7 +1058,7 @@ export const CanvasStage: React.FC<{
               aria-label="Zoom out"
               title="Zoom out"
               onClick={() =>
-                setFreeViewport((v) => ({ ...v, zoom: Math.max(1, v.zoom - 0.8) }))
+                setFreeViewport((v) => ({ ...v, zoom: Math.max(-2, v.zoom - 0.8) }))
               }
               style={{ border: 'none' }}
             >

@@ -438,6 +438,116 @@ export function findSignRouteAttachments(
   return candidates;
 }
 
+/**
+ * Smooths sharp intermediate vertices while preserving exact start and end points.
+ */
+export function smoothPathCorners(points: Point[], iterations = 2): Point[] {
+  if (points.length <= 2) return points;
+  let cur = points;
+  for (let it = 0; it < iterations; it++) {
+    const next: Point[] = [cur[0]!];
+    for (let i = 0; i < cur.length - 1; i++) {
+      const a = cur[i]!;
+      const b = cur[i + 1]!;
+      if (i > 0) {
+        next.push([a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25]);
+      }
+      if (i < cur.length - 2) {
+        next.push([a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75]);
+      }
+    }
+    next.push(cur[cur.length - 1]!);
+    cur = next;
+  }
+  return cur;
+}
+
+/**
+ * Generates a graceful bowed great-circle arc so short and north-south flights
+ * also trace an expressive aerial curve rather than a ruler-straight segment.
+ */
+export function buildCurvedFlightArc(
+  a: Point,
+  b: Point,
+  segments = 64,
+  bowFactor = 1,
+): Point[] {
+  const base = sampleGreatCircle(a, b, segments);
+  if (base.length < 3) return base;
+  const unwrapped = unwrapLongitudes(base);
+  const start = unwrapped[0]!;
+  const end = unwrapped[unwrapped.length - 1]!;
+  const dx = end[0] - start[0];
+  const dy = end[1] - start[1];
+  const chordDeg = Math.hypot(dx, dy);
+  if (chordDeg < 1e-4) return base;
+
+  const nx = -dy / chordDeg;
+  const ny = dx / chordDeg;
+  // Subtle north/upward arc bow scaled to chord length
+  const bowSign = nx * 0.25 + ny >= 0 ? 1 : -1;
+  const amp = Math.min(2.4, Math.max(0.18, chordDeg * 0.085)) * bowFactor * bowSign;
+
+  const n = unwrapped.length - 1;
+  const curved: Point[] = [a];
+  for (let i = 1; i < n; i++) {
+    const t = i / n;
+    const p = unwrapped[i]!;
+    const offset = Math.sin(t * Math.PI) * amp;
+    let lng = p[0] + nx * offset;
+    if (lng > 180) lng -= 360;
+    if (lng < -180) lng += 360;
+    const lat = Math.max(-85, Math.min(85, p[1] + ny * offset));
+    curved.push(p[2] !== undefined ? [lng, lat, p[2]] : [lng, lat]);
+  }
+  curved.push(b);
+  return curved;
+}
+
+/**
+ * Builds an organic multi-bend zigzag / S-curve road or rail path between two points
+ * so land transport routes read naturally as winding routes rather than straight lines.
+ */
+export function buildWindingLandPath(
+  a: Point,
+  b: Point,
+  seed = 0,
+  segments = 56,
+): Point[] {
+  const unwrapped = unwrapLongitudes([a, b]);
+  const sPt = unwrapped[0]!;
+  const ePt = unwrapped[1]!;
+  const dx = ePt[0] - sPt[0];
+  const dy = ePt[1] - sPt[1];
+  const chordDeg = Math.hypot(dx, dy);
+  if (chordDeg < 1e-5) return [a, b];
+
+  const nx = -dy / chordDeg;
+  const ny = dx / chordDeg;
+  const count = Math.max(24, segments);
+  const sign = seed % 2 === 0 ? 1 : -1;
+  const amp = Math.min(1.6, Math.max(0.06, chordDeg * 0.095)) * sign;
+
+  const out: Point[] = [a];
+  for (let i = 1; i < count; i++) {
+    const t = i / count;
+    const envelope = Math.sin(t * Math.PI);
+    // Multi-harmonic alternating zigzag bends smoothed cleanly by sine envelope
+    const zigzag =
+      Math.sin(t * Math.PI * 3.0) * 0.65 +
+      Math.sin(t * Math.PI * 5.0 + seed * 0.9) * 0.35 +
+      Math.sin(t * Math.PI * 9.0) * 0.14;
+    const offset = envelope * zigzag * amp;
+    let lng = sPt[0] + dx * t + nx * offset;
+    if (lng > 180) lng -= 360;
+    if (lng < -180) lng += 360;
+    const lat = Math.max(-85, Math.min(85, sPt[1] + dy * t + ny * offset));
+    out.push([lng, lat]);
+  }
+  out.push(b);
+  return out;
+}
+
 export function computeBounds(points: Point[]): [number, number, number, number] {
   if (points.length === 0) return [-180, -60, 180, 75];
   const unwrapped = unwrapLongitudes(points);

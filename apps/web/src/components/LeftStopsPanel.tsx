@@ -185,7 +185,7 @@ export const LeftStopsPanel: React.FC<{
           <div style={{ padding: '14px 14px 10px', borderBottom: '1px solid var(--border)' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
               <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>
-                Stops ({project.stops.length})
+                Stops <small className="stop-count">{project.stops.length}</small>
               </h2>
               <div style={{ position: 'relative' }}>
                 <button
@@ -195,7 +195,7 @@ export const LeftStopsPanel: React.FC<{
                   aria-expanded={importMenuOpen}
                 >
                   <FileInput size={16} strokeWidth={1.8} />
-                  <span>Import</span>
+                  <span>Import route ⌄</span>
                 </button>
                 {importMenuOpen && (
                   <div
@@ -253,7 +253,7 @@ export const LeftStopsPanel: React.FC<{
                 <input
                   type="text"
                   aria-label="Search cities, places or coordinates"
-                  placeholder="Search city, place or lat, lng..."
+                  placeholder="Search city, place, or coordinates"
                   value={query}
                   onFocus={() => setSearchFocused(true)}
                   onBlur={() => window.setTimeout(() => setSearchFocused(false), 160)}
@@ -337,6 +337,83 @@ export const LeftStopsPanel: React.FC<{
               )}
             </div>
 
+          </div>
+          <div className="cities-scroll">
+          {/* Scrollable Quick Cities 2-column grid */}
+          <div style={{ flex: 1, overflowY: 'auto', padding: 12 }}>
+            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--muted)', marginBottom: 8 }}>
+              QUICK ADD
+            </div>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr',
+                gap: 8,
+              }}
+            >
+              {QUICK_CITIES.map((city) => (
+                <button
+                  key={city.providerId}
+                  type="button"
+                  onClick={() => addCandidate(city)}
+                  title={`${city.name}, ${city.country}`}
+                  className="card"
+                  style={{
+                    padding: '9px 10px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 6,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div
+                      style={{
+                        fontWeight: 600,
+                        fontSize: 13,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {iso2ToFlagEmoji(city.iso2)} {city.name}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        color: 'var(--muted)',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {city.country}
+                    </div>
+                  </div>
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 22,
+                      height: 22,
+                      borderRadius: '50%',
+                      background: 'var(--selected-fill)',
+                      color: 'var(--active)',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Plus size={14} strokeWidth={2} />
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="selected-summary"><strong>Selected stops · {project.stops.length}</strong>
             {/* Selected numbered chips */}
             {project.stops.length > 0 && (
               <div
@@ -422,87 +499,12 @@ export const LeftStopsPanel: React.FC<{
 
             <p style={{ margin: '8px 0 0', fontSize: 12, color: 'var(--muted)' }}>
               {project.stops.length === 0
-                ? 'Select at least 2 places to continue.'
+                ? 'Pick at least 2 places to preview your animation.'
                 : project.stops.length === 1
                   ? 'Add 1 more place to enable Next.'
                   : 'Drag chips or use arrow keys to reorder stops.'}
             </p>
-          </div>
-
-          {/* Scrollable Quick Cities 2-column grid */}
-          <div style={{ flex: 1, overflowY: 'auto', padding: 12 }}>
-            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--muted)', marginBottom: 8 }}>
-              Quick destinations
-            </div>
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '1fr 1fr',
-                gap: 8,
-              }}
-            >
-              {QUICK_CITIES.map((city) => (
-                <button
-                  key={city.providerId}
-                  type="button"
-                  onClick={() => addCandidate(city)}
-                  title={`${city.name}, ${city.country}`}
-                  className="card"
-                  style={{
-                    padding: '9px 10px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 6,
-                    cursor: 'pointer',
-                    textAlign: 'left',
-                  }}
-                >
-                  <div style={{ minWidth: 0 }}>
-                    <div
-                      style={{
-                        fontWeight: 600,
-                        fontSize: 13,
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      }}
-                    >
-                      {iso2ToFlagEmoji(city.iso2)} {city.name}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 11,
-                        color: 'var(--muted)',
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      }}
-                    >
-                      {city.country}
-                    </div>
-                  </div>
-                  <span
-                    aria-hidden="true"
-                    style={{
-                      width: 22,
-                      height: 22,
-                      borderRadius: '50%',
-                      background: 'var(--selected-fill)',
-                      color: 'var(--active)',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      flexShrink: 0,
-                    }}
-                  >
-                    <Plus size={14} strokeWidth={2} />
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-
+          </div></div>
           {/* Sticky Footer: AI prompt + Next */}
           <div
             style={{
@@ -534,7 +536,7 @@ export const LeftStopsPanel: React.FC<{
                 <textarea
                   rows={2}
                   aria-label="Itinerary assistant prompt"
-                  placeholder="Paste itinerary or describe trip (e.g. London -> Paris -> Rome)..."
+                  placeholder="Describe a trip to generate a route…"
                   value={aiDraft}
                   onChange={(e) => setAiDraft(e.target.value)}
                   style={{

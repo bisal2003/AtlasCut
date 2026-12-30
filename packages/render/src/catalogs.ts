@@ -509,47 +509,201 @@ export const MAP_STYLES: MapStylePreset[] = [
     supportsLocalLabels: false,
     credit: 'AtlasCut Chromakey Green',
   },
+  {
+    id: 'relic-atlas', name: 'Relic Atlas', ocean: '#987951', land: '#f4deb2', landAlt: '#ac8450',
+    border: '#ac8450', grid: '#15263d12', text: '#202d40', accent: '#205ab5', dark: false,
+    modes: ['flat','globe'], tags: ['all','road'],
+    supportsTerrain: false, supportsLocalLabels: true,
+    credit: 'Map data © Natural Earth • AtlasCut Relic Atlas',
+  },
+  {
+    id: 'rust-horizon', name: 'Rust Horizon', ocean: '#613e38', land: '#d38762', landAlt: '#844b36',
+    border: '#844b36', grid: '#15263d12', text: '#202d40', accent: '#205ab5', dark: false,
+    modes: ['flat','globe'], tags: ['all','flight'],
+    supportsTerrain: false, supportsLocalLabels: true,
+    credit: 'Map data © Natural Earth • AtlasCut Rust Horizon',
+  },
+  {
+    id: 'backcountry', name: 'Backcountry', ocean: '#b4d4d0', land: '#abc297', landAlt: '#667e58',
+    border: '#667e58', grid: '#15263d12', text: '#202d40', accent: '#205ab5', dark: false,
+    modes: ['flat','globe'], tags: ['all','hiking'],
+    supportsTerrain: false, supportsLocalLabels: true,
+    credit: 'Map data © Natural Earth • AtlasCut Backcountry',
+  },
+  {
+    id: 'road-atlas', name: 'Road Atlas', ocean: '#a4cbe4', land: '#fff4da', landAlt: '#d99973',
+    border: '#d99973', grid: '#15263d12', text: '#202d40', accent: '#205ab5', dark: false,
+    modes: ['flat','globe'], tags: ['all','road'],
+    supportsTerrain: false, supportsLocalLabels: true,
+    credit: 'Map data © Natural Earth • AtlasCut Road Atlas',
+  },
+  {
+    id: 'pale-streets', name: 'Pale Streets', ocean: '#d1e6f0', land: '#f9fcfc', landAlt: '#b4c9d3',
+    border: '#b4c9d3', grid: '#15263d12', text: '#202d40', accent: '#205ab5', dark: false,
+    modes: ['flat','globe'], tags: ['all','city_walk'],
+    supportsTerrain: false, supportsLocalLabels: true,
+    credit: 'Map data © Natural Earth • AtlasCut Pale Streets',
+  },
+  {
+    id: 'dark-grid', name: 'Dark Grid', ocean: '#091322', land: '#213450', landAlt: '#41617e',
+    border: '#41617e', grid: '#ffffff12', text: '#ffffff', accent: '#ffbd68', dark: true,
+    modes: ['flat','globe'], tags: ['all','flight'],
+    supportsTerrain: false, supportsLocalLabels: true,
+    credit: 'Map data © Natural Earth • AtlasCut Dark Grid',
+  },
+  {
+    id: 'clear-route', name: 'Clear Route', ocean: '#eeeeee', land: '#ffffff', landAlt: '#c0c5ca',
+    border: '#c0c5ca', grid: '#15263d12', text: '#202d40', accent: '#205ab5', dark: false,
+    modes: ['flat','globe'], tags: ['all','cycling'],
+    supportsTerrain: false, supportsLocalLabels: true,
+    credit: 'Map data © Natural Earth • AtlasCut Clear Route',
+  },
+  {
+    id: 'survey-paper', name: 'Survey Paper', ocean: '#e3dbc7', land: '#faf5ea', landAlt: '#ac9c7e',
+    border: '#ac9c7e', grid: '#15263d12', text: '#202d40', accent: '#205ab5', dark: false,
+    modes: ['flat','globe'], tags: ['all','hiking'],
+    supportsTerrain: false, supportsLocalLabels: true,
+    credit: 'Map data © Natural Earth • AtlasCut Survey Paper',
+  },
+  {
+    id: 'timber-pass', name: 'Timber Pass', ocean: '#608890', land: '#577150', landAlt: '#334f42',
+    border: '#334f42', grid: '#ffffff12', text: '#ffffff', accent: '#ffbd68', dark: true,
+    modes: ['flat','globe'], tags: ['all','skiing'],
+    supportsTerrain: false, supportsLocalLabels: true,
+    credit: 'Map data © Natural Earth • AtlasCut Timber Pass',
+  },
+  {
+    id: 'tidal-ink', name: 'Tidal Ink', ocean: '#122e45', land: '#436077', landAlt: '#88adbb',
+    border: '#88adbb', grid: '#ffffff12', text: '#ffffff', accent: '#ffbd68', dark: true,
+    modes: ['flat','globe'], tags: ['all','water'],
+    supportsTerrain: false, supportsLocalLabels: true,
+    credit: 'Map data © Natural Earth • AtlasCut Tidal Ink',
+  },
+  {
+    id: 'city-lanterns', name: 'City Lanterns', ocean: '#27243a', land: '#594463', landAlt: '#d4ab80',
+    border: '#d4ab80', grid: '#ffffff12', text: '#ffffff', accent: '#ffbd68', dark: true,
+    modes: ['flat','globe'], tags: ['all','city_walk'],
+    supportsTerrain: false, supportsLocalLabels: true,
+    credit: 'Map data © Natural Earth • AtlasCut City Lanterns',
+  },
+  {
+    id: 'candy-district', name: 'Candy District', ocean: '#a9cefb', land: '#ffc9d9', landAlt: '#bd83ad',
+    border: '#bd83ad', grid: '#15263d12', text: '#202d40', accent: '#205ab5', dark: false,
+    modes: ['flat','globe'], tags: ['all','rail'],
+    supportsTerrain: false, supportsLocalLabels: true,
+    credit: 'Map data © Natural Earth • AtlasCut Candy District',
+  },
+  {
+    id: 'glacier-passage', name: 'Glacier Passage', ocean: '#377599', land: '#d6f0f9', landAlt: '#88bcc9',
+    border: '#88bcc9', grid: '#15263d12', text: '#202d40', accent: '#205ab5', dark: false,
+    modes: ['flat','globe'], tags: ['all','skiing'],
+    supportsTerrain: false, supportsLocalLabels: true,
+    credit: 'Map data © Natural Earth • AtlasCut Glacier Passage',
+  },
 ];
 
 export function getMapStyle(id: string): MapStylePreset {
   return MAP_STYLES.find((s) => s.id === id) ?? MAP_STYLES[0]!;
 }
 
-export type VehicleCategory = 'all' | 'road' | 'aircraft' | 'boat' | 'rail' | 'walking' | 'other';
+export type VehicleCategory =
+  | 'all'
+  | 'passenger-aircraft'
+  | 'private-jet'
+  | 'helicopter'
+  | 'car'
+  | 'suv'
+  | 'motorcycle'
+  | 'bus'
+  | 'train'
+  | 'cruise-ship'
+  | 'boat'
+  | 'walking-cycling'
+  | 'other';
+
+export const VEHICLE_CATEGORY_LABELS: Array<{ id: VehicleCategory; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'passenger-aircraft', label: 'Passenger Aircraft' },
+  { id: 'private-jet', label: 'Private Jets' },
+  { id: 'helicopter', label: 'Helicopters' },
+  { id: 'car', label: 'Cars' },
+  { id: 'suv', label: 'SUVs' },
+  { id: 'motorcycle', label: 'Motorcycles' },
+  { id: 'bus', label: 'Buses' },
+  { id: 'train', label: 'Trains' },
+  { id: 'cruise-ship', label: 'Cruise Ships' },
+  { id: 'boat', label: 'Boats' },
+  { id: 'walking-cycling', label: 'Walking & Cycling' },
+  { id: 'other', label: 'Markers' },
+];
+
+export type GlbArchetype =
+  | 'airliner'
+  | 'private-jet'
+  | 'helicopter'
+  | 'car'
+  | 'suv'
+  | 'motorcycle'
+  | 'bus'
+  | 'train'
+  | 'cruise-ship'
+  | 'boat'
+  | 'bicycle'
+  | 'walker'
+  | 'dot'
+  | 'blank';
 
 export interface VehicleModelMeta {
   id: string;
   name: string;
   category: VehicleCategory;
+  archetype: GlbArchetype;
   pro?: boolean;
   primaryColor: string;
   accentColor: string;
+  colorCustomizable?: boolean;
   isBlank?: boolean;
+  license?: string;
 }
 
 export const VEHICLE_MODELS: VehicleModelMeta[] = [
-  // Initial 5-column row matching observed order: Blank, Dot, Car, Airplane, Train
-  { id: 'blank', name: 'Blank', category: 'other', primaryColor: '#607188', accentColor: '#94A3B8', isBlank: true },
-  { id: 'dot', name: 'Dot', category: 'other', primaryColor: '#2563C9', accentColor: '#FFFFFF' },
-  { id: 'car', name: 'Car', category: 'road', primaryColor: '#EF4444', accentColor: '#1E293B' },
-  { id: 'airplane', name: 'Airplane', category: 'aircraft', primaryColor: '#F8FAFC', accentColor: '#2563C9' },
-  { id: 'train', name: 'Train', category: 'rail', primaryColor: '#0EA5E9', accentColor: '#0F172A' },
-  // Extended original catalog
-  { id: 'bus', name: 'Coach Bus', category: 'road', primaryColor: '#F59E0B', accentColor: '#1E293B' },
-  { id: 'bike', name: 'Bicycle', category: 'road', primaryColor: '#10B981', accentColor: '#064E3B' },
-  { id: 'taxi', name: 'City Taxi', category: 'road', primaryColor: '#FACC15', accentColor: '#111827' },
-  { id: 'rickshaw', name: 'Auto Rickshaw', category: 'road', primaryColor: '#16A34A', accentColor: '#FDE047', pro: true },
-  { id: 'camper', name: 'Camper Van', category: 'road', primaryColor: '#EA580C', accentColor: '#FFF7ED', pro: true },
-  { id: 'cable-car', name: 'Cable Car', category: 'rail', primaryColor: '#DC2626', accentColor: '#E2E8F0', pro: true },
-  { id: 'balloon', name: 'Hot Air Balloon', category: 'aircraft', primaryColor: '#EC4899', accentColor: '#FACC15', pro: true },
-  { id: 'helicopter', name: 'Helicopter', category: 'aircraft', primaryColor: '#334155', accentColor: '#38BDF8', pro: true },
-  { id: 'airliner', name: 'Jet Airliner', category: 'aircraft', primaryColor: '#FFFFFF', accentColor: '#1D4ED8', pro: true },
-  { id: 'sailboat', name: 'Sailboat', category: 'boat', primaryColor: '#F8FAFC', accentColor: '#0284C7' },
-  { id: 'ferry', name: 'Ferry Ship', category: 'boat', primaryColor: '#0F766E', accentColor: '#F8FAFC', pro: true },
-  { id: 'metro', name: 'Metro Train', category: 'rail', primaryColor: '#6366F1', accentColor: '#E0E7FF' },
-  { id: 'fast-train', name: 'Bullet Train', category: 'rail', primaryColor: '#E2E8F0', accentColor: '#2563EB', pro: true },
-  { id: 'walker', name: 'Walker', category: 'walking', primaryColor: '#8B5CF6', accentColor: '#F5F3FF' },
-  { id: 'runner', name: 'Runner', category: 'walking', primaryColor: '#F97316', accentColor: '#FFF7ED' },
+  // Quick defaults preserving core slot availability
+  { id: 'blank', name: 'Blank', category: 'other', archetype: 'blank', primaryColor: '#607188', accentColor: '#94A3B8', isBlank: true, license: 'AtlasCut CC0' },
+  { id: 'dot', name: 'Route Dot', category: 'other', archetype: 'dot', primaryColor: '#2563C9', accentColor: '#FFFFFF', colorCustomizable: true, license: 'AtlasCut CC0' },
+  { id: 'car', name: 'Car', category: 'car', archetype: 'car', primaryColor: '#EF4444', accentColor: '#1E293B', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+  { id: 'airplane', name: 'Airplane', category: 'passenger-aircraft', archetype: 'airliner', primaryColor: '#F8FAFC', accentColor: '#2563C9', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+  { id: 'airliner', name: 'Jet Airliner', category: 'passenger-aircraft', archetype: 'airliner', primaryColor: '#F8FAFC', accentColor: '#1D4ED8', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+  { id: 'train', name: 'Train', category: 'train', archetype: 'train', primaryColor: '#0EA5E9', accentColor: '#0F172A', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+
+  // Passenger Aircraft & Private Jets & Helicopters
+  { id: 'private-jet', name: 'Executive Jet', category: 'private-jet', archetype: 'private-jet', primaryColor: '#F1F5F9', accentColor: '#0F172A', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+  { id: 'learjet', name: 'Light Charter Jet', category: 'private-jet', archetype: 'private-jet', primaryColor: '#E2E8F0', accentColor: '#B45309', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+  { id: 'helicopter', name: 'Touring Helicopter', category: 'helicopter', archetype: 'helicopter', primaryColor: '#334155', accentColor: '#38BDF8', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+  { id: 'rescue-heli', name: 'Alpine Helicopter', category: 'helicopter', archetype: 'helicopter', primaryColor: '#DC2626', accentColor: '#FACC15', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+
+  // Road: Cars, SUVs, Motorcycles, Buses
+  { id: 'taxi', name: 'City Cab', category: 'car', archetype: 'car', primaryColor: '#FACC15', accentColor: '#111827', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+  { id: 'suv', name: 'Expedition SUV', category: 'suv', archetype: 'suv', primaryColor: '#1E3A5F', accentColor: '#94A3B8', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+  { id: 'camper', name: 'Overland 4x4', category: 'suv', archetype: 'suv', primaryColor: '#EA580C', accentColor: '#FFF7ED', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+  { id: 'motorcycle', name: 'Touring Motorcycle', category: 'motorcycle', archetype: 'motorcycle', primaryColor: '#DC2626', accentColor: '#0F172A', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+  { id: 'scooter', name: 'City Scooter', category: 'motorcycle', archetype: 'motorcycle', primaryColor: '#0D9488', accentColor: '#F8FAFC', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+  { id: 'bus', name: 'Coach Bus', category: 'bus', archetype: 'bus', primaryColor: '#F59E0B', accentColor: '#1E293B', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+  { id: 'double-decker', name: 'Sightseeing Bus', category: 'bus', archetype: 'bus', primaryColor: '#B91C1C', accentColor: '#F8FAFC', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+
+  // Rail
+  { id: 'fast-train', name: 'Bullet Train', category: 'train', archetype: 'train', primaryColor: '#F8FAFC', accentColor: '#2563EB', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+  { id: 'metro', name: 'Metro Tram', category: 'train', archetype: 'train', primaryColor: '#6366F1', accentColor: '#E0E7FF', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+
+  // Cruise Ships & Boats
+  { id: 'cruise-ship', name: 'Ocean Liner', category: 'cruise-ship', archetype: 'cruise-ship', primaryColor: '#FFFFFF', accentColor: '#1E40AF', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+  { id: 'ferry', name: 'Coastal Ferry', category: 'cruise-ship', archetype: 'cruise-ship', primaryColor: '#0F766E', accentColor: '#F8FAFC', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+  { id: 'sailboat', name: 'Sailing Yacht', category: 'boat', archetype: 'boat', primaryColor: '#F8FAFC', accentColor: '#0284C7', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+  { id: 'speedboat', name: 'Runabout Boat', category: 'boat', archetype: 'boat', primaryColor: '#E11D48', accentColor: '#F8FAFC', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+
+  // Walking & Cycling
+  { id: 'bike', name: 'Road Bicycle', category: 'walking-cycling', archetype: 'bicycle', primaryColor: '#10B981', accentColor: '#0F172A', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+  { id: 'walker', name: 'Hiker', category: 'walking-cycling', archetype: 'walker', primaryColor: '#8B5CF6', accentColor: '#F5F3FF', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
+  { id: 'runner', name: 'Trail Runner', category: 'walking-cycling', archetype: 'walker', primaryColor: '#F97316', accentColor: '#FFF7ED', colorCustomizable: true, license: 'AtlasCut Procedural PBR GLB (CC0)' },
 ];
 
 export function getVehicleModel(id: string): VehicleModelMeta {

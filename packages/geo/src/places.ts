@@ -45,6 +45,7 @@ export const FIXTURE_PLACES: PlaceCandidate[] = [
   { providerId: 'fx-del', name: 'New Delhi', country: 'India', iso2: 'IN', regionId: 'IN-DL', point: [77.209, 28.6139], source: 'fixture' },
   { providerId: 'fx-bom', name: 'Mumbai', country: 'India', iso2: 'IN', regionId: 'IN-MH', point: [72.8777, 19.076], source: 'fixture' },
   { providerId: 'fx-blr', name: 'Bengaluru', country: 'India', iso2: 'IN', regionId: 'IN-KA', point: [77.5946, 12.9716], source: 'fixture' },
+  { providerId: 'fx-maa', name: 'Chennai', country: 'India', iso2: 'IN', regionId: 'IN-TN', point: [80.2707, 13.0827], source: 'fixture' },
   { providerId: 'fx-jai', name: 'Jaipur', country: 'India', iso2: 'IN', regionId: 'IN-RJ', point: [75.7873, 26.9124], source: 'fixture' },
   { providerId: 'fx-ixl', name: 'Leh', country: 'India', iso2: 'IN', regionId: 'IN-LA', point: [77.5771, 34.1526], source: 'fixture' },
   // Winter / Nordic / Alps

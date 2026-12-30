@@ -16,6 +16,12 @@ import {
   VolumeX,
 } from 'lucide-react';
 import {
+  AnimationPresetId,
+  CameraMode,
+  PRESET_CONFIGS,
+  RecapLayout,
+} from '@travel-studio/project';
+import {
   MAP_STYLES,
   TripCategoryFilter,
 } from '@travel-studio/render';
@@ -63,6 +69,7 @@ export const RightInspector: React.FC<{ mobileOpen?: boolean }> = ({
   const labelsSecRef = useRef<HTMLElement | null>(null);
   const recapSecRef = useRef<HTMLElement | null>(null);
 
+  const [expanded, setExpanded] = useState(false);
   const [styleFilter, setStyleFilter] = useState<TripCategoryFilter>('all');
   const [sourceInfoOpen, setSourceInfoOpen] = useState(false);
 
@@ -209,7 +216,7 @@ export const RightInspector: React.FC<{ mobileOpen?: boolean }> = ({
         <section ref={mapSecRef} aria-labelledby="sec-map">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
             <h3 id="sec-map" style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>
-              Map
+              Map Mode
             </h3>
             <button
               type="button"
@@ -227,6 +234,36 @@ export const RightInspector: React.FC<{ mobileOpen?: boolean }> = ({
               <strong>{activeStyle.name}</strong>: {activeStyle.credit}
             </div>
           )}
+
+          {/* Animation Preset Switcher */}
+          <div style={{ marginBottom: 12 }}>
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 6 }}>Animation Preset</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+              {(Object.keys(PRESET_CONFIGS) as AnimationPresetId[]).map((pid) => {
+                const active = (settings.presetId ?? 'classic') === pid;
+                return (
+                  <button
+                    key={pid}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() =>
+                      dispatch({ type: 'APPLY_PRESET', presetId: pid, updateLegModel: true })
+                    }
+                    className="btn"
+                    style={{
+                      padding: '6px 4px',
+                      fontSize: 11,
+                      background: active ? 'var(--selected-fill)' : 'var(--bg-card)',
+                      borderColor: active ? 'var(--active)' : 'var(--border)',
+                      color: active ? 'var(--active)' : 'var(--ink)',
+                    }}
+                  >
+                    {pid === 'classic' ? 'Classic' : pid === 'satellite-flyover' ? 'Satellite 3D' : 'Dark Tracker'}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {/* Mode: Flat / Globe / Flyover */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, marginBottom: 12 }}>
@@ -249,7 +286,7 @@ export const RightInspector: React.FC<{ mobileOpen?: boolean }> = ({
                     const nextStyle = compatible
                       ? settings.styleId
                       : MAP_STYLES.find((s) => s.modes.includes(modeId))?.id ?? 'sunlit-coast';
-                    updateSettings({ mode: modeId, styleId: nextStyle });
+                    setExpanded(false); setStyleFilter('all'); updateSettings({ mode: modeId, styleId: nextStyle });
                   }}
                   className="btn"
                   style={{
@@ -275,81 +312,26 @@ export const RightInspector: React.FC<{ mobileOpen?: boolean }> = ({
           )}
 
           {/* Filter pills */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, overflowX: 'auto', paddingBottom: 6, marginBottom: 8 }}>
-            <ListFilter size={14} color="var(--muted)" style={{ flexShrink: 0 }} />
-            {FILTER_OPTIONS.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setStyleFilter(f.id)}
-                className="pill"
-                style={{
-                  border: '1px solid var(--border)',
-                  cursor: 'pointer',
-                  flexShrink: 0,
-                  background: styleFilter === f.id ? 'var(--selected-fill)' : 'var(--bg-card)',
-                  borderColor: styleFilter === f.id ? 'var(--active)' : 'var(--border)',
-                  color: styleFilter === f.id ? 'var(--active)' : 'var(--muted)',
-                }}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Style thumbnails */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginBottom: 12 }}>
-            {filteredStyles.map((st) => {
-              const selected = settings.styleId === st.id;
-              return (
-                <button
-                  key={st.id}
-                  type="button"
-                  onClick={() => updateSettings({ styleId: st.id })}
-                  style={{
-                    border: selected ? '2px solid var(--active)' : '1px solid var(--border)',
-                    borderRadius: 10,
-                    padding: 4,
-                    background: 'var(--bg-card)',
-                    cursor: 'pointer',
-                    textAlign: 'left',
-                  }}
-                >
-                  <div
-                    style={{
-                      height: 36,
-                      borderRadius: 7,
-                      background: st.ocean,
-                      position: 'relative',
-                      overflow: 'hidden',
-                    }}
-                  >
-                    <div
-                      style={{
-                        position: 'absolute',
-                        inset: '6px 10px 0 0',
-                        borderTopRightRadius: 14,
-                        background: st.land,
-                        borderTop: `1px solid ${st.border}`,
-                        borderRight: `1px solid ${st.border}`,
-                      }}
-                    />
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 11,
-                      fontWeight: selected ? 600 : 500,
-                      marginTop: 4,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {st.name}
-                  </div>
-                </button>
-              );
-            })}
+          <label className="style-heading">Map Style
+            <span><ListFilter size={14}/><select aria-label="Filter map styles" value={styleFilter}
+              onChange={e=>{ setStyleFilter(e.target.value as TripCategoryFilter); setExpanded(false) }}>
+              {FILTER_OPTIONS.map(f=><option key={f.id} value={f.id}>{f.label}</option>)}
+            </select></span>
+          </label>
+          <div className="swatches">
+            {(expanded ? filteredStyles : filteredStyles.slice(0,3)).map(st=>
+              <button key={st.id} type="button" title={st.name} aria-pressed={settings.styleId===st.id}
+                onClick={()=>updateSettings({styleId:st.id})} style={{background:st.ocean}}>
+                <svg viewBox="0 0 84 54" preserveAspectRatio="none" aria-hidden="true">
+                  <path fill={st.land} stroke={st.border} d="M0 0H49L34 6 40 10 28 15 31 20 15 22 21 31 0 44ZM84 3L64 10 54 20 60 21 43 27 47 31 29 42 27 54H84Z"/>
+                  <path stroke={st.border} fill="none" d="M0 9L13 17 20 10 35 7M56 54L59 40 73 32 68 21 84 11"/>
+                </svg>
+                <span>{st.name}</span>
+              </button>)}
+            {filteredStyles.length>3 && <button className="more-styles" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>
+              {expanded?'Less':<>+{filteredStyles.length-3}<br/>More</>}
+            </button>}
+            {!filteredStyles.length && <small style={{gridColumn:'1/-1'}}>No matches. Choose All to reset.</small>}
           </div>
 
           {/* Terrain & Local Labels toggles */}
@@ -357,7 +339,7 @@ export const RightInspector: React.FC<{ mobileOpen?: boolean }> = ({
             <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer' }}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 <Mountain size={16} color="var(--muted)" />
-                <span>Terrain relief</span>
+                <span>3D terrain</span>
               </span>
               <input
                 type="checkbox"
@@ -366,10 +348,28 @@ export const RightInspector: React.FC<{ mobileOpen?: boolean }> = ({
                 onChange={(e) => updateSettings({ terrain: e.target.checked })}
               />
             </label>
+            {settings.terrain && (
+              <div style={{ paddingLeft: 22 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--muted)' }}>
+                  <span>Terrain Relief</span>
+                  <strong>{(settings.terrainExaggeration ?? 1.4).toFixed(1)}×</strong>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Terrain relief exaggeration"
+                  min={0.5}
+                  max={3.0}
+                  step={0.1}
+                  value={settings.terrainExaggeration ?? 1.4}
+                  onChange={(e) => updateSettings({ terrainExaggeration: Number(e.target.value) })}
+                  style={{ width: '100%' }}
+                />
+              </div>
+            )}
             <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer' }}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 <Palette size={16} color="var(--muted)" />
-                <span>Local map labels</span>
+                <span>Map labels: Local</span>
               </span>
               <input
                 type="checkbox"
@@ -391,7 +391,7 @@ export const RightInspector: React.FC<{ mobileOpen?: boolean }> = ({
 
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-              <span>Vehicle size</span>
+              <span>Vehicle Size</span>
               <strong>{settings.vehicleScale.toFixed(2)}×</strong>
             </div>
             <input
@@ -410,9 +410,9 @@ export const RightInspector: React.FC<{ mobileOpen?: boolean }> = ({
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                 {!lengthUnlocked && <LockKeyhole size={13} color="var(--muted)" />}
-                <span>Video length</span>
+                <span>Video Length</span>
               </span>
-              <strong>{durationSec}s</strong>
+              <strong>{lengthUnlocked ? durationSec+'s' : 'Preview to adjust'}</strong>
             </div>
             <input
               type="range"
@@ -431,16 +431,11 @@ export const RightInspector: React.FC<{ mobileOpen?: boolean }> = ({
               }}
               style={{ width: '100%' }}
             />
-            {!lengthUnlocked && (
-              <div style={{ fontSize: 11, color: 'var(--muted)' }}>
-                Play Preview once to unlock target duration slider.
-              </div>
-            )}
           </div>
 
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-              <span>Travel speed</span>
+              <span>Speed</span>
               <strong>{settings.speed.toFixed(2)}×</strong>
             </div>
             <input
@@ -453,6 +448,32 @@ export const RightInspector: React.FC<{ mobileOpen?: boolean }> = ({
               onChange={(e) => updateSettings({ speed: Number(e.target.value) })}
               style={{ width: '100%' }}
             />
+          </div>
+
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+              <span>Camera Mode</span>
+              <strong style={{ textTransform: 'capitalize' }}>{settings.cameraMode ?? 'auto'}</strong>
+            </div>
+            <select
+              aria-label="Camera tracking mode"
+              value={settings.cameraMode ?? 'auto'}
+              onChange={(e) => updateSettings({ cameraMode: e.target.value as CameraMode })}
+              style={{
+                width: '100%',
+                padding: '6px 8px',
+                borderRadius: 8,
+                border: '1px solid var(--border)',
+                background: 'var(--bg-subtle)',
+              }}
+            >
+              <option value="auto">Auto Cinematic</option>
+              <option value="follow">Follow Route</option>
+              <option value="chase">Chase Cam</option>
+              <option value="orbit">Orbit</option>
+              <option value="overhead">Overhead</option>
+              <option value="overview">Full Overview</option>
+            </select>
           </div>
 
           <div>
@@ -515,7 +536,7 @@ export const RightInspector: React.FC<{ mobileOpen?: boolean }> = ({
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               {settings.audioId ? <Music2 size={16} color="var(--active)" /> : <VolumeX size={16} color="var(--muted)" />}
-              <span>Audio</span>
+              <span>Background music</span>
             </span>
             <span style={{ fontSize: 12, color: 'var(--muted)' }}>
               {settings.audioId ? 'Track active' : 'Silent'}
@@ -592,7 +613,26 @@ export const RightInspector: React.FC<{ mobileOpen?: boolean }> = ({
 
           <div>
             <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 4 }}>Distance HUD</div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+            <div style={{ display: 'flex', gap: 6 }}>
+            {(['card', 'bottom-strip'] as RecapLayout[]).map((lay) => (
+              <button
+                key={lay}
+                type="button"
+                className="btn"
+                onClick={() => updateSettings({ recap: { ...settings.recap, layout: lay } })}
+                style={{
+                  flex: 1,
+                  fontSize: 12,
+                  background: (settings.recap.layout ?? 'card') === lay ? 'var(--selected-fill)' : 'var(--bg-card)',
+                  borderColor: (settings.recap.layout ?? 'card') === lay ? 'var(--active)' : 'var(--border)',
+                }}
+              >
+                {lay === 'card' ? 'Center Card' : 'Bottom Strip'}
+              </button>
+            ))}
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
               {(
                 [
                   ['km', 'Kilometers'],
@@ -753,6 +793,25 @@ export const RightInspector: React.FC<{ mobileOpen?: boolean }> = ({
                 })
               }
             />
+          </div>
+
+          <div style={{ display: 'flex', gap: 6 }}>
+            {(['card', 'bottom-strip'] as RecapLayout[]).map((lay) => (
+              <button
+                key={lay}
+                type="button"
+                className="btn"
+                onClick={() => updateSettings({ recap: { ...settings.recap, layout: lay } })}
+                style={{
+                  flex: 1,
+                  fontSize: 12,
+                  background: (settings.recap.layout ?? 'card') === lay ? 'var(--selected-fill)' : 'var(--bg-card)',
+                  borderColor: (settings.recap.layout ?? 'card') === lay ? 'var(--active)' : 'var(--border)',
+                }}
+              >
+                {lay === 'card' ? 'Center Card' : 'Bottom Strip'}
+              </button>
+            ))}
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>

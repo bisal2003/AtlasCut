@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
   Box,
@@ -25,7 +25,6 @@ import {
   VolumeX,
 } from 'lucide-react';
 import {
-  checkExportEntitlement,
   hasProAccess,
   Media,
   ModelScope,
@@ -44,27 +43,43 @@ import {
   searchLocalPlaces,
   simplifyPath,
 } from '@travel-studio/geo';
-import maplibregl from 'maplibre-gl';
 import {
   buildCameraProjection,
+  exportVehicleGlbBytes,
+  InteractivePicker3DHandle,
+  mountVehiclePreview3D,
+  registerCustomGlbBytes,
   resolveMapLibreStyleUrl,
   SIGN_CATALOG,
   validateGlbBuffer,
+  VEHICLE_CATEGORY_LABELS,
   VEHICLE_MODELS,
   VehicleCategory,
 } from '@travel-studio/render';
 import { compileProject, sampleTimelineForProject } from '@travel-studio/timeline';
-import {
+import type {
   ExportFps,
-  exportProjectToMp4,
   ExportProgress,
   ExportResolution,
   ExportResult,
-  getExportDimensions,
 } from '@travel-studio/export';
+import { checkExportEntitlement as _checkExportEntitlement } from '@travel-studio/project';
 import { Modal } from './Modal';
 import { useEditorStore } from '../store/editorStore';
 import { BUILTIN_AUDIO_TRACKS, renderTrackToAudioBuffer } from '../audio/soundEngine';
+
+function getExportDimensionsLocal(
+  ratio: '16:9' | '9:16' | '1:1',
+  resolution: ExportResolution,
+): { width: number; height: number } {
+  const shortMap: Record<ExportResolution, number> = { '720p': 720, '1080p': 1080, '1440p': 1440, '2160p': 2160 };
+  const longMap: Record<ExportResolution, number> = { '720p': 1280, '1080p': 1920, '1440p': 2560, '2160p': 3840 };
+  const s = shortMap[resolution];
+  const l = longMap[resolution];
+  if (ratio === '9:16') return { width: s, height: l };
+  if (ratio === '1:1') return { width: s, height: s };
+  return { width: l, height: s };
+}
 
 export const ActiveDialogHost: React.FC = () => {
   const { activeDialog, closeDialog } = useEditorStore();
@@ -99,12 +114,20 @@ export const ActiveDialogHost: React.FC = () => {
 function VehicleIcon({ category, id }: { category: VehicleCategory; id: string }) {
   if (id === 'blank') return <Ban size={18} />;
   if (id === 'dot') return <Circle size={18} />;
-  if (category === 'aircraft') return <Plane size={18} />;
-  if (category === 'rail') return <TrainFront size={18} />;
-  if (category === 'boat') return <Ship size={18} />;
-  if (category === 'walking') return <Footprints size={18} />;
+  if (
+    category === 'passenger-aircraft' ||
+    category === 'private-jet' ||
+    category === 'helicopter'
+  ) {
+    return <Plane size={18} />;
+  }
+  if (category === 'train') return <TrainFront size={18} />;
+  if (category === 'cruise-ship' || category === 'boat') return <Ship size={18} />;
+  if (category === 'walking-cycling') return <Footprints size={18} />;
   return <Car size={18} />;
 }
+
+const VEHICLE_SWATCHES = ['#FFFFFF', '#EF4444', '#2563C9', '#10B981', '#F59E0B', '#334155', '#0EA5E9'];
 
 const ModelWeatherDialog: React.FC<{ legIndex: number; onClose: () => void }> = ({
   legIndex,
@@ -114,15 +137,60 @@ const ModelWeatherDialog: React.FC<{ legIndex: number; onClose: () => void }> = 
     useEditorStore();
   const leg = project.legs[legIndex];
   const [category, setCategory] = useState<VehicleCategory>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [scope, setScope] = useState<ModelScope>('current');
   const [glbStatus, setGlbStatus] = useState<string | null>(null);
   const [avatarZoom, setAvatarZoom] = useState(1);
+  const [previewZoom, setPreviewZoom] = useState(1.0);
+  const [previewLoading, setPreviewLoading] = useState(true);
+  const previewContainerRef = useRef<HTMLDivElement | null>(null);
+  const previewHandleRef = useRef<InteractivePicker3DHandle | null>(null);
+
+  const filteredModels = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return VEHICLE_MODELS.filter((m) => {
+      if (category !== 'all' && m.category !== category) return false;
+      if (q && !m.name.toLowerCase().includes(q) && !m.category.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [category, searchQuery]);
+
+  // Mount interactive Three.js 3D previewer & warm/cache GLB binary buffer
+  useEffect(() => {
+    const el = previewContainerRef.current;
+    if (!el || !leg) return;
+    setPreviewLoading(true);
+    const handle = mountVehiclePreview3D(
+      el,
+      leg.modelId,
+      project.settings.vehicleColor,
+    );
+    previewHandleRef.current = handle;
+    setPreviewLoading(false);
+    return () => {
+      handle?.dispose();
+      previewHandleRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!leg) return;
+    previewHandleRef.current?.setModel(
+      leg.modelId,
+      project.settings.vehicleColor,
+      Math.max(0.5, Math.min(1.8, project.settings.vehicleScale)),
+    );
+    void exportVehicleGlbBytes(leg.modelId, project.settings.vehicleColor).catch(() => undefined);
+  }, [leg?.modelId, project.settings.vehicleColor, project.settings.vehicleScale]);
+
+  useEffect(() => {
+    previewHandleRef.current?.setZoom(previewZoom);
+  }, [previewZoom]);
 
   if (!leg) return null;
 
-  const filteredModels = VEHICLE_MODELS.filter(
-    (m) => category === 'all' || m.category === category,
-  );
   const proUnlocked = hasProAccess(entitlements);
 
   const handleGlbUpload = async (file: File) => {
@@ -134,6 +202,8 @@ const ModelWeatherDialog: React.FC<{ legIndex: number; onClose: () => void }> = 
         return;
       }
       const asset = await uploadAsset('glb', file);
+      await registerCustomGlbBytes(asset.id, buf);
+      dispatch({ type: 'SET_LEG_MODEL', legIndex, modelId: asset.id, scope });
       setGlbStatus(
         `Validated GLB "${asset.name}" (${res.meshCount ?? 0} meshes, normalized scale ${(res.bounds?.normalizedScale ?? 1).toFixed(2)}).`,
       );
@@ -155,30 +225,67 @@ const ModelWeatherDialog: React.FC<{ legIndex: number; onClose: () => void }> = 
   };
 
   return (
-    <Modal title="Vehicle, Avatar & Weather" maxWidth={526} onClose={onClose}>
-      {/* Dark Preview + Weather at lower right */}
+    <Modal title="3D Vehicle Library, Avatar & Weather" maxWidth={620} onClose={onClose}>
+      {/* Interactive 3D Three.js Stage + Weather + Zoom Controls */}
       <div
         style={{
-          background: '#0F172A',
+          background: 'radial-gradient(circle at 50% 40%, #1E293B 0%, #0B1120 100%)',
           color: '#F8FAFC',
           borderRadius: 12,
-          height: 126,
-          padding: 14,
+          height: 196,
           position: 'relative',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          marginBottom: 14,
+          overflow: 'hidden',
+          marginBottom: 12,
+          border: '1px solid #334155',
         }}
       >
-        <div style={{ textAlign: 'center' }}>
-          <div style={{ fontSize: 14, fontWeight: 600 }}>
-            {VEHICLE_MODELS.find((m) => m.id === leg.modelId)?.name ?? 'Vehicle'}
+        <div
+          ref={previewContainerRef}
+          aria-label="Interactive 3D vehicle preview (drag to rotate)"
+          style={{ width: '100%', height: '100%' }}
+        />
+
+        {previewLoading && (
+          <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, color: '#94A3B8' }}>
+            Loading 3D model…
+          </div>
+        )}
+
+        <div style={{ position: 'absolute', top: 10, left: 12, pointerEvents: 'none' }}>
+          <div style={{ fontSize: 14, fontWeight: 700 }}>
+            {VEHICLE_MODELS.find((m) => m.id === leg.modelId)?.name ?? 'Custom 3D GLB'}
             {leg.avatarIds.length > 0 ? ` + ${leg.avatarIds.length} avatar(s)` : ''}
           </div>
-          <div style={{ fontSize: 12, color: '#94A3B8', marginTop: 4 }}>
-            Weather: {leg.weather} • Leg {legIndex + 1}
+          <div style={{ fontSize: 11, color: '#94A3B8' }}>
+            Drag to rotate • Wheel or slider to zoom • Leg {legIndex + 1}
           </div>
+        </div>
+
+        <div
+          style={{
+            position: 'absolute',
+            left: 12,
+            bottom: 10,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            background: 'rgba(15,23,42,0.78)',
+            padding: '4px 10px',
+            borderRadius: 10,
+            border: '1px solid #334155',
+          }}
+        >
+          <span style={{ fontSize: 11, color: '#CBD5E1' }}>Zoom</span>
+          <input
+            type="range"
+            aria-label="3D preview zoom"
+            min={0.6}
+            max={1.9}
+            step={0.05}
+            value={previewZoom}
+            onChange={(e) => setPreviewZoom(Number(e.target.value))}
+            style={{ width: 78 }}
+          />
         </div>
 
         <div
@@ -188,7 +295,7 @@ const ModelWeatherDialog: React.FC<{ legIndex: number; onClose: () => void }> = 
             bottom: 10,
             display: 'flex',
             gap: 4,
-            background: 'rgba(15,23,42,0.75)',
+            background: 'rgba(15,23,42,0.78)',
             padding: 4,
             borderRadius: 10,
             border: '1px solid #334155',
@@ -234,31 +341,70 @@ const ModelWeatherDialog: React.FC<{ legIndex: number; onClose: () => void }> = 
         </div>
       </div>
 
-      {/* Category Filter + Scope */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between', marginBottom: 12 }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-          {(['all', 'road', 'aircraft', 'boat', 'rail', 'walking', 'other'] as VehicleCategory[]).map(
-            (cat) => (
-              <button
-                key={cat}
-                type="button"
-                className="pill"
-                onClick={() => setCategory(cat)}
-                style={{
-                  border: '1px solid var(--border)',
-                  cursor: 'pointer',
-                  textTransform: 'capitalize',
-                  background: category === cat ? 'var(--selected-fill)' : 'var(--bg-card)',
-                  borderColor: category === cat ? 'var(--active)' : 'var(--border)',
-                  color: category === cat ? 'var(--active)' : 'var(--muted)',
-                }}
-              >
-                {cat}
-              </button>
-            ),
-          )}
+      {/* Color & Size Customization Row */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, padding: '8px 10px', borderRadius: 10, background: 'var(--bg-subtle)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span style={{ fontSize: 12, fontWeight: 600 }}>Color</span>
+          {VEHICLE_SWATCHES.map((c) => (
+            <button
+              key={c}
+              type="button"
+              aria-label={`Vehicle color ${c}`}
+              onClick={() => dispatch({ type: 'UPDATE_SETTINGS', patch: { vehicleColor: c } })}
+              style={{
+                width: 20,
+                height: 20,
+                borderRadius: '50%',
+                background: c,
+                border: project.settings.vehicleColor === c ? '2.5px solid var(--active)' : '1px solid var(--border)',
+                cursor: 'pointer',
+              }}
+            />
+          ))}
+          <button
+            type="button"
+            className="pill"
+            onClick={() => dispatch({ type: 'UPDATE_SETTINGS', patch: { vehicleColor: undefined } })}
+            style={{ fontSize: 11, border: '1px solid var(--border)', cursor: 'pointer' }}
+          >
+            Default
+          </button>
         </div>
 
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+          <span style={{ fontWeight: 600 }}>Size {project.settings.vehicleScale.toFixed(1)}×</span>
+          <input
+            type="range"
+            aria-label="Vehicle size in picker"
+            min={0.4}
+            max={2.4}
+            step={0.05}
+            value={project.settings.vehicleScale}
+            onChange={(e) =>
+              dispatch({ type: 'UPDATE_SETTINGS', patch: { vehicleScale: Number(e.target.value) } })
+            }
+            style={{ width: 90 }}
+          />
+        </label>
+      </div>
+
+      {/* Search + Category Filter + Scope */}
+      <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+        <input
+          type="search"
+          aria-label="Search 3D vehicles"
+          placeholder="Search vehicles (aircraft, helicopter, train, ship…)"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          style={{
+            flex: 1,
+            padding: '6px 10px',
+            borderRadius: 8,
+            border: '1px solid var(--border)',
+            background: 'var(--bg-card)',
+            fontSize: 12,
+          }}
+        />
         <select
           aria-label="Apply vehicle and weather scope"
           value={scope}
@@ -277,12 +423,35 @@ const ModelWeatherDialog: React.FC<{ legIndex: number; onClose: () => void }> = 
         </select>
       </div>
 
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 12 }}>
+        {VEHICLE_CATEGORY_LABELS.map(({ id: cat, label }) => (
+          <button
+            key={cat}
+            type="button"
+            className="pill"
+            onClick={() => setCategory(cat)}
+            style={{
+              border: '1px solid var(--border)',
+              cursor: 'pointer',
+              fontSize: 11,
+              background: category === cat ? 'var(--selected-fill)' : 'var(--bg-card)',
+              borderColor: category === cat ? 'var(--active)' : 'var(--border)',
+              color: category === cat ? 'var(--active)' : 'var(--muted)',
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       {/* 5-Column Tile Grid */}
       <div
         style={{
           display: 'grid',
           gridTemplateColumns: 'repeat(5, 1fr)',
           gap: 8,
+          maxHeight: 210,
+          overflowY: 'auto',
           marginBottom: 14,
         }}
       >
@@ -305,7 +474,7 @@ const ModelWeatherDialog: React.FC<{ legIndex: number; onClose: () => void }> = 
                 border: selected ? '2px solid var(--active)' : '1px solid var(--border)',
                 background: selected ? 'var(--selected-fill)' : 'var(--bg-card)',
                 borderRadius: 10,
-                padding: '10px 4px',
+                padding: '9px 4px',
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
@@ -323,11 +492,16 @@ const ModelWeatherDialog: React.FC<{ legIndex: number; onClose: () => void }> = 
               )}
               <span
                 style={{
-                  width: 30,
-                  height: 30,
+                  width: 28,
+                  height: 28,
                   borderRadius: '50%',
-                  background: m.primaryColor,
-                  color: m.category === 'aircraft' || m.id === 'airliner' ? '#1E293B' : '#FFFFFF',
+                  background: project.settings.vehicleColor || m.primaryColor,
+                  color:
+                    m.category === 'passenger-aircraft' ||
+                    m.category === 'private-jet' ||
+                    m.id === 'airliner'
+                      ? '#1E293B'
+                      : '#FFFFFF',
                   border: '1px solid var(--border)',
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -1157,22 +1331,117 @@ const MediaDialog: React.FC<{
                       </select>
                     </label>
                     <label style={{ flex: 1, fontSize: 11 }}>
-                      Effect
-                      <select
-                        value={m.effect ?? 'fade'}
+                      Duration (s)
+                      <input
+                        type="number"
+                        min={0.5}
+                        max={12}
+                        step={0.2}
+                        value={((m.endMs - m.startMs) / 1000).toFixed(1)}
                         onChange={(e) => {
+                          const durMs = Math.max(400, Number(e.target.value) * 1000);
                           const next = [...list];
-                          next[idx] = { ...m, effect: e.target.value as 'fade' | 'bounce' };
+                          next[idx] = { ...m, endMs: m.startMs + durMs };
                           updateList(next);
                         }}
                         style={{ width: '100%', padding: 4, borderRadius: 6, border: '1px solid var(--border)' }}
-                      >
-                        <option value="fade">Fade</option>
-                        <option value="bounce">Bounce</option>
-                      </select>
+                      />
                     </label>
                   </div>
                 )}
+
+                {/* Polished Media Transition Controls (Photo & Video) */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8, paddingTop: 6, borderTop: '1px dashed var(--border)' }}>
+                  <label style={{ fontSize: 11 }}>
+                    Transition
+                    <select
+                      aria-label={`Media transition ${idx + 1}`}
+                      value={m.transition ?? 'fade'}
+                      onChange={(e) => {
+                        const next = [...list];
+                        next[idx] = { ...m, transition: e.target.value as Media['transition'] };
+                        updateList(next);
+                      }}
+                      style={{ width: '100%', padding: 4, borderRadius: 6, border: '1px solid var(--border)', marginTop: 2 }}
+                    >
+                      <option value="fade">Fade In/Out</option>
+                      <option value="crossfade">Cross Dissolve</option>
+                      <option value="split">Split Screen</option>
+                      <option value="blend">Edge Blend</option>
+                      <option value="slide">Slide</option>
+                      <option value="zoom">Smooth Zoom</option>
+                      <option value="ken-burns">Pan & Zoom</option>
+                      <option value="fullscreen">Full-Screen Reveal</option>
+                    </select>
+                  </label>
+                  <label style={{ fontSize: 11 }}>
+                    Easing
+                    <select
+                      aria-label={`Media easing ${idx + 1}`}
+                      value={m.easing ?? 'ease-in-out'}
+                      onChange={(e) => {
+                        const next = [...list];
+                        next[idx] = { ...m, easing: e.target.value as Media['easing'] };
+                        updateList(next);
+                      }}
+                      style={{ width: '100%', padding: 4, borderRadius: 6, border: '1px solid var(--border)', marginTop: 2 }}
+                    >
+                      <option value="ease-in-out">Ease In/Out</option>
+                      <option value="cubic-out">Cubic Out</option>
+                      <option value="linear">Linear</option>
+                    </select>
+                  </label>
+                  <label style={{ fontSize: 11 }}>
+                    Trans. ms ({m.transitionDurationMs ?? 450})
+                    <input
+                      type="range"
+                      min={100}
+                      max={2000}
+                      step={50}
+                      value={m.transitionDurationMs ?? 450}
+                      onChange={(e) => {
+                        const next = [...list];
+                        next[idx] = { ...m, transitionDurationMs: Number(e.target.value) };
+                        updateList(next);
+                      }}
+                      style={{ width: '100%', marginTop: 6 }}
+                    />
+                  </label>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <label style={{ fontSize: 11 }}>
+                    Opacity ({Math.round((m.opacity ?? 1) * 100)}%)
+                    <input
+                      type="range"
+                      min={0.2}
+                      max={1}
+                      step={0.05}
+                      value={m.opacity ?? 1}
+                      onChange={(e) => {
+                        const next = [...list];
+                        next[idx] = { ...m, opacity: Number(e.target.value) };
+                        updateList(next);
+                      }}
+                      style={{ width: '100%' }}
+                    />
+                  </label>
+                  <label style={{ fontSize: 11 }}>
+                    Zoom ({(m.zoom ?? 1).toFixed(1)}×)
+                    <input
+                      type="range"
+                      min={1}
+                      max={2.5}
+                      step={0.1}
+                      value={m.zoom ?? 1}
+                      onChange={(e) => {
+                        const next = [...list];
+                        next[idx] = { ...m, zoom: Number(e.target.value) };
+                        updateList(next);
+                      }}
+                      style={{ width: '100%' }}
+                    />
+                  </label>
+                </div>
               </div>
             );
           })}
@@ -1432,8 +1701,8 @@ const ExportDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  const dims = getExportDimensions(project.settings.ratio, resolution);
-  const access = checkExportEntitlement(entitlements, {
+  const dims = getExportDimensionsLocal(project.settings.ratio, resolution);
+  const access = _checkExportEntitlement(entitlements, {
     resolution,
     fps,
     hideLogo: project.settings.hideLogo,
@@ -1452,40 +1721,57 @@ const ExportDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     abortRef.current = ctrl;
 
     let exportMapHost: HTMLDivElement | null = null;
-    let exportMap: maplibregl.Map | null = null;
+    let exportMap: import('maplibre-gl').Map | null = null;
 
     try {
+      const [{ default: maplibregl }, { exportProjectToMp4 }] = await Promise.all([
+        import('maplibre-gl'),
+        import('@travel-studio/export'),
+      ]);
       const { backendTilesEnabled, webglUnavailableSimulated } = useEditorStore.getState();
       const styleUrl =
         backendTilesEnabled &&
-        !webglUnavailableSimulated &&
-        project.settings.mode === 'flat'
+        !webglUnavailableSimulated
           ? resolveMapLibreStyleUrl(
               project.settings.styleId,
               true,
               project.settings.terrain,
+              project.settings.terrainExaggeration ?? 1.5,
             )
           : null;
 
       let prepareBasemap:
         | ((timeMs: number, width: number, height: number) => Promise<CanvasImageSource | undefined>)
         | undefined;
+      let getProjectGround:
+        | (() => ((p: Point) => { x: number; y: number } | null) | undefined)
+        | undefined;
+      let activeCamModeForFrame: string = project.settings.mode;
 
       if (styleUrl) {
         exportMapHost = document.createElement('div');
         exportMapHost.style.position = 'fixed';
-        exportMapHost.style.left = '-99999px';
-        exportMapHost.style.top = '0';
+        exportMapHost.style.left = '0px';
+        exportMapHost.style.top = '0px';
         exportMapHost.style.width = `${dims.width}px`;
         exportMapHost.style.height = `${dims.height}px`;
+        exportMapHost.style.opacity = '0.001';
+        exportMapHost.style.pointerEvents = 'none';
+        exportMapHost.style.zIndex = '-1';
         document.body.appendChild(exportMapHost);
 
         try {
+          const snapPlan = compileProject(project);
+          const initSample = sampleTimelineForProject(project, snapPlan, 0);
+          const initCam = buildCameraProjection(snapPlan, initSample, dims.width, dims.height);
+
           exportMap = new maplibregl.Map({
             container: exportMapHost,
             style: styleUrl,
-            center: [0, 20],
-            zoom: 2,
+            center: initCam.mapView ? [initCam.mapView.centerLng, initCam.mapView.centerLat] : [0, 20],
+            zoom: initCam.mapView?.zoom ?? 2,
+            pitch: initCam.mapView?.pitch ?? 0,
+            bearing: initCam.mapView?.bearing ?? 0,
             interactive: false,
             attributionControl: false,
             fadeDuration: 0,
@@ -1493,7 +1779,7 @@ const ExportDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           });
 
           await new Promise<void>((resolve) => {
-            const t = window.setTimeout(() => resolve(), 3500);
+            const t = window.setTimeout(() => resolve(), 6000);
             exportMap?.once('load', () => {
               window.clearTimeout(t);
               resolve();
@@ -1504,31 +1790,88 @@ const ExportDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
             });
           });
 
-          const snapPlan = compileProject(project);
+          let lastZoom = initCam.mapView?.zoom ?? 2;
+          let lastLng = initCam.mapView?.centerLng ?? 0;
+          let lastLat = initCam.mapView?.centerLat ?? 20;
+          let appliedProj = '';
+          let appliedTerrain = false;
+
           prepareBasemap = async (timeMs, w, h) => {
-            if (!exportMap || !exportMap.loaded()) return undefined;
+            if (!exportMap) return undefined;
             const s = sampleTimelineForProject(project, snapPlan, timeMs);
             const cam = buildCameraProjection(snapPlan, s, w, h);
-            if (!cam.mapView) return undefined;
+            activeCamModeForFrame = cam.mode;
+            if (!cam.mapView || cam.mode === 'globe') return undefined;
+
+            if (appliedProj !== 'mercator' && exportMap.isStyleLoaded() && typeof exportMap.setProjection === 'function') {
+              try {
+                exportMap.setProjection({ type: 'mercator' });
+                appliedProj = 'mercator';
+              } catch {
+                // ignore
+              }
+            }
+            if (!appliedTerrain && project.settings.terrain && exportMap.isStyleLoaded() && exportMap.getSource('atlascut-terrain')) {
+              try {
+                exportMap.setTerrain({
+                  source: 'atlascut-terrain',
+                  exaggeration: project.settings.terrainExaggeration ?? 1.5,
+                });
+                appliedTerrain = true;
+              } catch {
+                // ignore
+              }
+            }
+
             exportMap.jumpTo({
               center: [cam.mapView.centerLng, cam.mapView.centerLat],
               zoom: cam.mapView.zoom,
               pitch: cam.mapView.pitch,
               bearing: cam.mapView.bearing,
             });
+            exportMap.triggerRepaint();
+
+            const movedFar =
+              Math.abs(cam.mapView.zoom - lastZoom) > 0.08 ||
+              Math.hypot(cam.mapView.centerLng - lastLng, cam.mapView.centerLat - lastLat) > 0.8;
+            lastZoom = cam.mapView.zoom;
+            lastLng = cam.mapView.centerLng;
+            lastLat = cam.mapView.centerLat;
+
+            // Always wait for MapLibre WebGL render/idle pass so basemap never lags behind 3D overlays
             await new Promise<void>((resolve) => {
               if (!exportMap) return resolve();
-              const t = window.setTimeout(() => resolve(), 180);
-              exportMap.once('idle', () => {
+              const needsIdle = movedFar || !exportMap.areTilesLoaded();
+              const t = window.setTimeout(() => resolve(), needsIdle ? 2500 : 350);
+              const done = () => {
                 window.clearTimeout(t);
                 resolve();
-              });
+              };
+              if (needsIdle) {
+                exportMap.once('idle', done);
+              } else {
+                exportMap.once('render', done);
+              }
               exportMap.triggerRepaint();
             });
             return exportMap.getCanvas();
           };
+
+          getProjectGround = () => {
+            if (!exportMap || activeCamModeForFrame !== 'flyover') {
+              return undefined;
+            }
+            const m = exportMap;
+            return (pt: Point) => {
+              const px = m.project([pt[0], pt[1]]);
+              return Number.isFinite(px.x) && Number.isFinite(px.y)
+                ? { x: px.x, y: px.y }
+                : null;
+            };
+          };
         } catch {
           prepareBasemap = undefined;
+          getProjectGround = undefined;
         }
       }
 
@@ -1548,6 +1891,7 @@ const ExportDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         audioBuffer: audioBuf,
         reducedMotion,
         prepareBasemap,
+        getProjectGround,
         signal: ctrl.signal,
         onProgress: setProgress,
       });
@@ -1619,13 +1963,13 @@ const ExportDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
           {(
             [
-              ['720p', 'HD 720p', 'Free • Watermark'],
-              ['1080p', 'Full HD 1080p', 'Pro • Clean'],
-              ['1440p', 'QHD 1440p', 'Pro • Clean'],
-              ['2160p', '4K Ultra HD', 'Pro • Clean'],
+              ['720p', '720p', 'With watermark'],
+              ['1080p', '1080p', 'No watermark'],
+              ['1440p', '2K', 'No watermark'],
+              ['2160p', '4K', 'No watermark'],
             ] as Array<[ExportResolution, string, string]>
           ).map(([res, title, sub]) => {
-            const d = getExportDimensions(project.settings.ratio, res);
+            const d = getExportDimensionsLocal(project.settings.ratio, res);
             const selected = resolution === res;
             return (
               <button
@@ -1647,7 +1991,7 @@ const ExportDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                   {res !== '720p' && <Crown size={13} color="var(--pro)" />}
                 </div>
                 <span style={{ fontSize: 11, color: 'var(--muted)' }}>
-                  {d.width}×{d.height} • {sub}
+                  {d.width} × {d.height}<br/>{sub}
                 </span>
               </button>
             );
@@ -1671,7 +2015,7 @@ const ExportDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                 borderColor: fps === f ? 'var(--active)' : 'var(--border)',
               }}
             >
-              <span>{f} fps</span>
+              <span>{f} FPS</span>
               {f !== 30 && <Crown size={13} color="var(--pro)" />}
             </button>
           ))}
@@ -1681,11 +2025,11 @@ const ExportDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       {!access.allowed && (
         <div className="card" style={{ padding: 10, background: '#FFF8E6', borderColor: '#F6AF00', marginBottom: 12, fontSize: 12 }}>
           <div style={{ fontWeight: 600, color: '#92400E' }}>{access.reason}</div>
-          <div style={{ marginTop: 6, display: 'flex', gap: 8 }}>
+          {import.meta.env.DEV && <div style={{ marginTop: 6, display: 'flex', gap: 8 }}>
             <button type="button" className="btn btn-pro" onClick={toggleDevProUnlock} style={{ fontSize: 12 }}>
               Enable Dev All-Unlocked Mode
             </button>
-          </div>
+          </div>}
         </div>
       )}
 
@@ -1836,14 +2180,14 @@ const AccountDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           </div>
         </div>
 
-        <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer' }}>
+        {import.meta.env.DEV && <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer' }}>
           <span>Developer All-Unlocked Pro Mode</span>
           <input
             type="checkbox"
             checked={entitlements.unlockAllInDev}
             onChange={toggleDevProUnlock}
           />
-        </label>
+        </label>}
 
         <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer' }}>
           <span>Reduced Motion (no weather flashes)</span>

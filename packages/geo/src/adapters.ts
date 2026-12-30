@@ -1,12 +1,21 @@
 import type { Point } from '@travel-studio/project';
-import { haversineDistanceM } from './math';
+import { buildWindingLandPath, haversineDistanceM } from './math';
 import { PlaceCandidate, searchLocalPlaces } from './places';
+
+export type TransportRoutingProfile =
+  | 'driving'
+  | 'motorcycle'
+  | 'cycling'
+  | 'walking'
+  | 'rail'
+  | 'marine';
 
 export interface DriveRouteRequest {
   from: Point;
   to: Point;
   via?: Point[];
-  profile?: 'driving';
+  profile?: TransportRoutingProfile;
+  requireProvider?: boolean;
 }
 
 export interface DriveRouteResult {
@@ -15,6 +24,7 @@ export interface DriveRouteResult {
   distanceM: number;
   attribution: string;
   source: 'fixture' | 'provider';
+  providerName?: 'openrouteservice' | 'osrm' | 'graphhopper' | 'corridor-fixture';
   warnings: string[];
   errorKind?: 'no-route' | 'timeout' | 'quota' | 'network';
   errorMessage?: string;
@@ -36,7 +46,58 @@ export interface GeoProviderAdapter {
  * for local offline/fixture mode, and cleanly returns 'no-route' for transoceanic legs
  * (> 3,500 km or crossing large oceans) so tests can verify no-coverage handling.
  */
+export function buildCorridorFixtureRoute(
+  req: DriveRouteRequest,
+  corridor: 'rail' | 'marine',
+): DriveRouteResult {
+  const waypoints = [req.from, ...(req.via ?? []), req.to];
+  const geometry: Point[] = [];
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    const a = waypoints[i]!;
+    const b = waypoints[i + 1]!;
+    const steps = corridor === 'rail' ? 24 : 20;
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len;
+    const ny = dx / len;
+    // Marine arcs curve wider around open basins; rail arcs bend gently along corridors
+    const amp = corridor === 'marine' ? Math.min(2.2, len * 0.14) : Math.min(0.28, len * 0.06);
+    for (let s = 0; s < steps; s++) {
+      const t = s / steps;
+      const offset =
+        corridor === 'marine'
+          ? Math.sin(t * Math.PI) * amp
+          : Math.sin(t * Math.PI * 2) * amp * Math.sin(t * Math.PI);
+      geometry.push([a[0] + dx * t + nx * offset, a[1] + dy * t + ny * offset]);
+    }
+  }
+  geometry.push(waypoints[waypoints.length - 1]!);
+  let totalM = 0;
+  for (let i = 1; i < geometry.length; i++) {
+    totalM += haversineDistanceM(geometry[i - 1]!, geometry[i]!);
+  }
+  return {
+    ok: true,
+    geometry,
+    distanceM: totalM,
+    attribution:
+      corridor === 'rail'
+        ? 'Rail corridor estimator (add GraphHopper/rail provider for track geometry)'
+        : 'Marine corridor estimator (geodesic sea lane)',
+    source: 'fixture',
+    providerName: 'corridor-fixture',
+    warnings:
+      corridor === 'rail'
+        ? ['Using regional rail corridor approximation when live rail provider is unavailable.']
+        : ['Using smoothed sea-lane corridor geometry for marine route.'],
+  };
+}
+
 export function buildFixtureDriveRoute(req: DriveRouteRequest): DriveRouteResult {
+  if (req.profile === 'rail' || req.profile === 'marine') {
+    return buildCorridorFixtureRoute(req, req.profile);
+  }
   const waypoints = [req.from, ...(req.via ?? []), req.to];
   const directDist = haversineDistanceM(req.from, req.to);
 
@@ -70,27 +131,12 @@ export function buildFixtureDriveRoute(req: DriveRouteRequest): DriveRouteResult
     };
   }
 
-  // Build deterministic curved road waypoints between consecutive points
+  // Build deterministic winding zigzag road waypoints between consecutive points
   const geometry: Point[] = [];
   for (let i = 0; i < waypoints.length - 1; i++) {
-    const a = waypoints[i]!;
-    const b = waypoints[i + 1]!;
-    const steps = 16;
-    const dx = b[0] - a[0];
-    const dy = b[1] - a[1];
-    const len = Math.hypot(dx, dy) || 1;
-    // Normal vector for gentle realistic highway curvature
-    const nx = -dy / len;
-    const ny = dx / len;
-    const amp = Math.min(0.35, len * 0.08);
-
-    for (let s = 0; s < steps; s++) {
-      const t = s / steps;
-      const wave = Math.sin(t * Math.PI * 2) * amp * Math.sin(t * Math.PI);
-      geometry.push([a[0] + dx * t + nx * wave, a[1] + dy * t + ny * wave]);
-    }
+    const seg = buildWindingLandPath(waypoints[i]!, waypoints[i + 1]!, i, 36);
+    geometry.push(...(i === 0 ? seg : seg.slice(1)));
   }
-  geometry.push(waypoints[waypoints.length - 1]!);
 
   let totalM = 0;
   for (let i = 1; i < geometry.length; i++) {
@@ -137,13 +183,26 @@ export function createBrowserGeoAdapter(apiBaseUrl = ''): GeoProviderAdapter {
     },
 
     async routeDrive(req, opts) {
-      const cacheKey = `driving:${[req.from, ...(req.via ?? []), req.to]
+      const prof = req.profile ?? 'driving';
+      const cacheKey = `${prof}:${[req.from, ...(req.via ?? []), req.to]
         .map((p) => `${p[0].toFixed(5)},${p[1].toFixed(5)}`)
         .join('|')}`;
       const cached = driveCache.get(cacheKey);
       if (cached) return cached;
 
       if (!useRemote) {
+        if (req.requireProvider && (prof === 'driving' || prof === 'motorcycle')) {
+          return {
+            ok: false,
+            geometry: [req.from, req.to],
+            distanceM: haversineDistanceM(req.from, req.to),
+            attribution: 'Routing provider required',
+            source: 'provider',
+            warnings: ['Configure backend routing URL for live road geometry.'],
+            errorKind: 'network',
+            errorMessage: 'No routing backend URL configured.',
+          };
+        }
         const fixture = buildFixtureDriveRoute(req);
         if (fixture.ok) driveCache.set(cacheKey, fixture);
         return fixture;
@@ -179,7 +238,17 @@ export function createBrowserGeoAdapter(apiBaseUrl = ''): GeoProviderAdapter {
         if (err instanceof DOMException && err.name === 'AbortError') {
           throw err;
         }
-        return buildFixtureDriveRoute(req);
+        // Never silently substitute a straight line when a real road route failed
+        return {
+          ok: false,
+          geometry: [req.from, req.to],
+          distanceM: haversineDistanceM(req.from, req.to),
+          attribution: 'Routing provider unavailable',
+          source: 'provider',
+          warnings: ['Network error contacting routing service; keeping existing leg geometry.'],
+          errorKind: 'network',
+          errorMessage: 'Unable to reach routing service.',
+        };
       }
     },
   };

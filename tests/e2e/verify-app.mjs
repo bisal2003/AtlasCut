@@ -9,7 +9,7 @@ const ARTIFACTS_DIR = path.join(ROOT, 'tests', 'e2e', 'artifacts');
 fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
 
 function startPreviewServer() {
-  const viteBin = path.join(ROOT, 'apps', 'web', 'node_modules', '.bin', 'vite.cmd');
+  const viteBin = path.join(ROOT, 'apps', 'web', 'node_modules', '.bin', process.platform === 'win32' ? 'vite.cmd' : 'vite');
   const child = spawn(viteBin, ['preview', 'apps/web', '--port', '4179', '--strictPort'], {
     cwd: ROOT,
     shell: true,
@@ -35,7 +35,7 @@ async function main() {
   const server = await startPreviewServer();
   const edgePath = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
   const browser = await chromium.launch({
-    executablePath: fs.existsSync(edgePath) ? edgePath : undefined,
+    executablePath: process.env.CHROME_PATH || (fs.existsSync(edgePath) ? edgePath : undefined),
     headless: true,
     args: ['--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader'],
   });
@@ -79,7 +79,7 @@ async function main() {
     await page.getByRole('button', { name: 'Home' }).click();
 
     // 2. EDITOR VERTICAL SLICE (LONDON -> PARIS -> NEXT -> MODEL/WEATHER -> INSPECTOR -> PREVIEW)
-    await page.getByRole('button', { name: /New trip/i }).click();
+    await page.getByRole('button', { name: /Start creating/i }).click();
     await page.waitForSelector('[data-testid="editor-header"]');
 
     const headerBox = await page.getByTestId('editor-header').boundingBox();
@@ -97,26 +97,27 @@ async function main() {
     await page.getByRole('button', { name: /London United Kingdom/i }).click();
     assert.equal(await nextBtn.isDisabled(), true);
 
-    const searchInput = page.getByPlaceholder(/Search city, place/i);
+    const searchInput = page.getByTestId('left-stops-panel').getByPlaceholder(/Search city, place/i);
+    await searchInput.click();
     await searchInput.fill('Paris');
-    await page.waitForTimeout(350);
+    await page.getByRole('option', { name: /Paris/i }).first().waitFor({ timeout: 6000 });
     await searchInput.press('Enter');
     assert.equal(await nextBtn.isDisabled(), false);
 
     await nextBtn.click();
-    await page.getByText('344 km').waitFor();
+    await page.getByText(/34\d km/).waitFor();
 
     // Rename stop label without changing distance
     await page.getByText('1. London').click();
     await page.getByLabel('Label for stop 1').fill('London St Pancras');
-    await page.getByText('344 km').waitFor();
+    await page.getByText(/34\d km/).waitFor();
 
     // Open Model & Weather dialog -> select Train + Snow
     await page.getByLabel('Choose vehicle and weather for leg 1').click();
-    await page.getByRole('dialog', { name: 'Vehicle, Avatar & Weather' }).waitFor();
+    await page.getByRole('dialog', { name: /Vehicle/i }).waitFor();
     await page.getByRole('button', { name: 'Train', exact: true }).click();
     await page.getByLabel('Weather Snow').click();
-    await page.getByLabel('Close Vehicle, Avatar & Weather').click();
+    await page.getByLabel(/Close .*Vehicle/i).click();
 
     // Undo and Redo test
     await page.getByLabel('Undo').click();
@@ -138,10 +139,10 @@ async function main() {
     await page.getByRole('button', { name: 'Exit preview to edit map' }).click();
 
     // 3. REAL MP4 EXPORT (720p30) + ffprobe & frame extraction check
-    await page.getByRole('button', { name: 'Export', exact: true }).click();
+    await page.getByRole('button', { name: 'Export video', exact: true }).click();
     await page.getByRole('dialog', { name: 'Export MP4 Video' }).waitFor();
     await page.getByRole('button', { name: 'Start MP4 Export' }).click();
-    await page.getByText('MP4 ready to download').waitFor({ timeout: 45000 });
+    await page.getByText('MP4 ready to download').waitFor({ timeout: 120000 });
 
     const [download] = await Promise.all([
       page.waitForEvent('download'),

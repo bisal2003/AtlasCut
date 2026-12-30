@@ -54,8 +54,37 @@ const DriveBodySchema = z.object({
   from: PointSchema,
   to: PointSchema,
   via: z.array(PointSchema).max(20).optional(),
-  profile: z.literal('driving').optional(),
+  profile: z
+    .enum(['driving', 'motorcycle', 'cycling', 'walking', 'rail', 'marine'])
+    .optional(),
+  requireProvider: z.boolean().optional(),
 });
+
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 7000,
+  retries = 2,
+): Promise<Response> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.status < 500 || attempt === retries) {
+        return res;
+      }
+      lastErr = new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      lastErr = err;
+      if (attempt === retries) throw err;
+    }
+    await new Promise((r) => setTimeout(r, 180 * (attempt + 1)));
+  }
+  throw lastErr;
+}
 
 const ItineraryBodySchema = z.object({
   text: z.string().min(1).max(8000),
@@ -248,19 +277,43 @@ export async function handleApiRequest(
       }
       const styleId = url.searchParams.get('styleId') ?? 'sunlit-coast';
       const terrain = url.searchParams.get('terrain') === '1';
+      const exaggerationRaw = Number(url.searchParams.get('exaggeration') ?? '1.5');
+      const exaggeration = Number.isFinite(exaggerationRaw)
+        ? Math.max(0.5, Math.min(3, exaggerationRaw))
+        : 1.5;
       const mtStyle = resolveMapTilerStyleName(styleId, terrain);
       if (!mtStyle) {
         return { status: 400, body: { error: 'Chromakey styles do not use vector tiles.' } };
       }
-      const upstream = await fetch(
+      const upstream = await fetchWithRetry(
         `https://api.maptiler.com/maps/${encodeURIComponent(mtStyle)}/style.json?key=${encodeURIComponent(maptilerKey)}`,
-        { signal: AbortSignal.timeout(6000) },
+        {},
+        6000,
+        1,
       );
       if (!upstream.ok) {
         return { status: upstream.status, body: { error: 'Failed to load upstream map style.' } };
       }
-      const styleJson = (await upstream.json()) as unknown;
-      const rewritten = rewriteMapTilerUrlsDeep(styleJson, originBase);
+      const styleJson = (await upstream.json()) as Record<string, unknown>;
+      const rewritten = rewriteMapTilerUrlsDeep(styleJson, originBase) as Record<string, unknown>;
+      if (terrain) {
+        const sources =
+          rewritten.sources && typeof rewritten.sources === 'object'
+            ? { ...(rewritten.sources as Record<string, unknown>) }
+            : {};
+        if (!sources['atlascut-terrain']) {
+          sources['atlascut-terrain'] = {
+            type: 'raster-dem',
+            url: `${originBase}/api/map/proxy?url=${encodeURIComponent('https://api.maptiler.com/tiles/terrain-rgb-v2/tiles.json')}`,
+            tileSize: 256,
+          };
+        }
+        rewritten.sources = sources;
+        rewritten.terrain = {
+          source: 'atlascut-terrain',
+          exaggeration,
+        };
+      }
       return {
         status: 200,
         body: rewritten,
@@ -268,11 +321,12 @@ export async function handleApiRequest(
       };
     }
 
-    // Secure MapTiler resource proxy (strictly allowlisted to api.maptiler.com)
-    if (method === 'GET' && url.pathname === '/api/map/proxy') {
+    // Secure MapTiler resource proxy (strictly allowlisted to api.maptiler.com, supporting MapLibre sprite suffixes)
+    if (method === 'GET' && url.pathname.startsWith('/api/map/proxy')) {
       if (!maptilerKey) {
         return { status: 404, body: { error: 'MapTiler key not configured on server.' } };
       }
+      const suffix = url.pathname.slice('/api/map/proxy'.length);
       const targetRaw = url.searchParams.get('url') ?? '';
       let targetUrl: URL;
       try {
@@ -282,6 +336,9 @@ export async function handleApiRequest(
       }
       if (targetUrl.protocol !== 'https:' || targetUrl.hostname !== 'api.maptiler.com') {
         return { status: 403, body: { error: 'Forbidden proxy target host.' } };
+      }
+      if (suffix && /^(@2x)?\.(json|png)$/.test(suffix) && !targetUrl.pathname.endsWith(suffix)) {
+        targetUrl.pathname = `${targetUrl.pathname}${suffix}`;
       }
       targetUrl.searchParams.set('key', maptilerKey);
 
@@ -319,7 +376,8 @@ export async function handleApiRequest(
 
     if (method === 'POST' && url.pathname === '/api/drive') {
       const body = DriveBodySchema.parse(rawBody ?? {});
-      const key = `driving:${[body.from, ...(body.via ?? []), body.to]
+      const profile = body.profile ?? 'driving';
+      const key = `${profile}:${[body.from, ...(body.via ?? []), body.to]
         .map((p) => `${p[0].toFixed(5)},${p[1].toFixed(5)}`)
         .join('|')}`;
       const cached = driveCache.get(key);
@@ -327,12 +385,63 @@ export async function handleApiRequest(
         return { status: 200, body: cached };
       }
 
+      if (profile === 'rail' || profile === 'marine') {
+        const ghKey = process.env.GRAPHHOPPER_API_KEY;
+        const ghBase = process.env.GRAPHHOPPER_URL || 'https://graphhopper.com/api/1';
+        if (profile === 'rail' && ghKey && process.env.VITEST !== 'true') {
+          try {
+            const pts = [body.from, ...(body.via ?? []), body.to]
+              .map((p) => `point=${p[1]},${p[0]}`)
+              .join('&');
+            const ghRes = await fetchWithRetry(
+              `${ghBase}/route?${pts}&profile=train&points_encoded=false&key=${encodeURIComponent(ghKey)}`,
+              {},
+              7000,
+              1,
+            );
+            if (ghRes.ok) {
+              const ghData = (await ghRes.json()) as {
+                paths?: Array<{
+                  distance?: number;
+                  points?: { coordinates?: Array<[number, number]> };
+                }>;
+              };
+              const p0 = ghData.paths?.[0];
+              if (p0?.points?.coordinates && p0.points.coordinates.length >= 2) {
+                const resBody = {
+                  ok: true,
+                  geometry: p0.points.coordinates,
+                  distanceM: p0.distance ?? 0,
+                  attribution: '© GraphHopper • OpenStreetMap contributors',
+                  source: 'provider' as const,
+                  providerName: 'graphhopper' as const,
+                  warnings: [],
+                };
+                driveCache.set(key, resBody);
+                return { status: 200, body: resBody };
+              }
+            }
+          } catch {
+            // Fall through to corridor geometry with attribution
+          }
+        }
+        const corridor = buildFixtureDriveRoute({ ...body, profile });
+        driveCache.set(key, corridor);
+        return { status: 200, body: corridor };
+      }
+
       const orsKey = process.env.ORS_API_KEY;
+      const orsProfile =
+        profile === 'cycling'
+          ? 'cycling-regular'
+          : profile === 'walking'
+            ? 'foot-walking'
+            : 'driving-car';
       if (orsKey && process.env.VITEST !== 'true') {
         try {
           const coordinates = [body.from, ...(body.via ?? []), body.to].map((p) => [p[0], p[1]]);
-          const upstream = await fetch(
-            'https://api.heigit.org/openrouteservice/v2/directions/driving-car/geojson',
+          const upstream = await fetchWithRetry(
+            `https://api.heigit.org/openrouteservice/v2/directions/${orsProfile}/geojson`,
             {
               method: 'POST',
               headers: {
@@ -340,8 +449,9 @@ export async function handleApiRequest(
                 'Content-Type': 'application/json',
               },
               body: JSON.stringify({ coordinates }),
-              signal: AbortSignal.timeout(7000),
             },
+            7000,
+            2,
           );
           if (upstream.status === 429) {
             return {
@@ -369,6 +479,7 @@ export async function handleApiRequest(
                 distanceM: feat?.properties?.summary?.distance ?? 0,
                 attribution: '© OpenRouteService contributors • OpenStreetMap data',
                 source: 'provider' as const,
+                providerName: 'openrouteservice' as const,
                 warnings: [],
               };
               driveCache.set(key, resBody);
@@ -403,14 +514,61 @@ export async function handleApiRequest(
         }
       }
 
-      if (process.env.ROUTING_URL && process.env.VITEST !== 'true') {
+      const ghKey = process.env.GRAPHHOPPER_API_KEY;
+      const ghBase = process.env.GRAPHHOPPER_URL || 'https://graphhopper.com/api/1';
+      if (ghKey && process.env.VITEST !== 'true') {
         try {
+          const ghProfile =
+            profile === 'cycling' ? 'bike' : profile === 'walking' ? 'foot' : 'car';
+          const pts = [body.from, ...(body.via ?? []), body.to]
+            .map((p) => `point=${p[1]},${p[0]}`)
+            .join('&');
+          const upstream = await fetchWithRetry(
+            `${ghBase}/route?${pts}&profile=${ghProfile}&points_encoded=false&key=${encodeURIComponent(ghKey)}`,
+            {},
+            6000,
+            1,
+          );
+          if (upstream.ok) {
+            const ghData = (await upstream.json()) as {
+              paths?: Array<{
+                distance?: number;
+                points?: { coordinates?: Array<[number, number]> };
+              }>;
+            };
+            const p0 = ghData.paths?.[0];
+            if (p0?.points?.coordinates && p0.points.coordinates.length >= 2) {
+              const resBody = {
+                ok: true,
+                geometry: p0.points.coordinates,
+                distanceM: p0.distance ?? 0,
+                attribution: '© GraphHopper • OpenStreetMap contributors',
+                source: 'provider' as const,
+                providerName: 'graphhopper' as const,
+                warnings: [],
+              };
+              driveCache.set(key, resBody);
+              return { status: 200, body: resBody };
+            }
+          }
+        } catch {
+          // fall through cleanly
+        }
+      }
+
+      const osrmBase = process.env.ROUTING_URL || (process.env.OSRM_PUBLIC === '1' ? 'https://router.project-osrm.org' : '');
+      if (osrmBase && process.env.VITEST !== 'true') {
+        try {
+          const osrmProf =
+            profile === 'cycling' ? 'bicycle' : profile === 'walking' ? 'foot' : 'driving';
           const coords = [body.from, ...(body.via ?? []), body.to]
             .map((p) => `${p[0]},${p[1]}`)
             .join(';');
-          const upstream = await fetch(
-            `${process.env.ROUTING_URL}/route/v1/driving/${coords}?overview=full&geometries=geojson`,
-            { signal: AbortSignal.timeout(5000) },
+          const upstream = await fetchWithRetry(
+            `${osrmBase}/route/v1/${osrmProf}/${coords}?overview=full&geometries=geojson`,
+            {},
+            6000,
+            1,
           );
           if (upstream.ok) {
             const data = (await upstream.json()) as {
@@ -427,6 +585,7 @@ export async function handleApiRequest(
                 distanceM: route.distance ?? 0,
                 attribution: 'OSRM • OpenStreetMap contributors',
                 source: 'provider' as const,
+                providerName: 'osrm' as const,
                 warnings: [],
               };
               driveCache.set(key, resBody);
@@ -438,7 +597,18 @@ export async function handleApiRequest(
         }
       }
 
-      const fixture = buildFixtureDriveRoute(body);
+      if (body.requireProvider) {
+        return {
+          status: 503,
+          body: {
+            ok: false,
+            errorKind: 'network',
+            errorMessage: 'Configured live road routing provider returned no route; straight-line substitution disabled.',
+          },
+        };
+      }
+
+      const fixture = buildFixtureDriveRoute({ ...body, profile });
       if (fixture.ok) {
         driveCache.set(key, fixture);
         return { status: 200, body: fixture };
@@ -455,12 +625,12 @@ export async function handleApiRequest(
           const prompt = [
             'Extract an ordered travel itinerary from the user text.',
             'Return ONLY valid JSON with shape:',
-            '{ "stops": [{ "name": "City or landmark", "country": "Country", "suggestedMode": "direct" | "driving" }], "uncertainties": ["optional note"] }',
+            '{ "stops": [{ "name": "City or landmark", "country": "Country", "suggestedMode": "direct" | "driving" | "rail" | "marine", "suggestedVehicle": "airliner" | "car" | "train" | "cruise-ship" | "motorcycle" | "bicycle" | "walk" }], "uncertainties": ["optional note"] }',
             'Never invent stops not implied by the user. Preserve visit order.',
             `User text: ${body.text}`,
           ].join('\n');
 
-          const upstream = await fetch(
+          const upstream = await fetchWithRetry(
             `https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key=${encodeURIComponent(geminiKey)}`,
             {
               method: 'POST',
@@ -470,10 +640,12 @@ export async function handleApiRequest(
                 generationConfig: {
                   responseMimeType: 'application/json',
                   temperature: 0.1,
+                  thinkingConfig: { thinkingBudget: 0 },
                 },
               }),
-              signal: AbortSignal.timeout(15000),
             },
+            15000,
+            1,
           );
 
           if (upstream.ok) {
@@ -482,13 +654,47 @@ export async function handleApiRequest(
                 content?: { parts?: Array<{ text?: string }> };
               }>;
             };
-            const rawJson = payload.candidates?.[0]?.content?.parts?.[0]?.text;
-            if (rawJson) {
-              const parsed = JSON.parse(rawJson) as {
-                stops?: Array<{ name?: string; country?: string; suggestedMode?: string }>;
-                uncertainties?: string[];
-              };
-              const stopList = Array.isArray(parsed.stops) ? parsed.stops : [];
+            const rawText = payload.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+            const cleanedJson = rawText
+              .replace(/^```json\s*/i, '')
+              .replace(/```$/i, '')
+              .trim();
+            if (cleanedJson) {
+              const parsedRaw = JSON.parse(cleanedJson) as unknown;
+              let stopList: Array<{
+                name?: string;
+                country?: string;
+                suggestedMode?: string;
+                suggestedVehicle?: string;
+              }> = [];
+              let uncertainties: string[] = [];
+
+              if (Array.isArray(parsedRaw)) {
+                for (let idx = 0; idx < parsedRaw.length; idx++) {
+                  const seg = parsedRaw[idx] as Record<string, unknown>;
+                  const dep = typeof seg.departure === 'string' ? seg.departure : typeof seg.from === 'string' ? seg.from : undefined;
+                  const arr = typeof seg.arrival === 'string' ? seg.arrival : typeof seg.to === 'string' ? seg.to : undefined;
+                  const modeStr = String(seg.transport_mode ?? seg.mode ?? '').toLowerCase();
+                  const mappedMode = modeStr.includes('train') || modeStr.includes('rail')
+                    ? 'rail'
+                    : modeStr.includes('ship') || modeStr.includes('boat') || modeStr.includes('ferry')
+                      ? 'marine'
+                      : modeStr.includes('car') || modeStr.includes('drive') || modeStr.includes('bus')
+                        ? 'driving'
+                        : 'direct';
+                  if (idx === 0 && dep) stopList.push({ name: dep, suggestedMode: mappedMode });
+                  if (arr) stopList.push({ name: arr, suggestedMode: mappedMode });
+                  if (typeof seg.name === 'string') stopList.push(seg as { name?: string; country?: string; suggestedMode?: string });
+                }
+              } else if (parsedRaw && typeof parsedRaw === 'object') {
+                const obj = parsedRaw as {
+                  stops?: typeof stopList;
+                  uncertainties?: string[];
+                };
+                stopList = Array.isArray(obj.stops) ? obj.stops : [];
+                uncertainties = Array.isArray(obj.uncertainties) ? obj.uncertainties : [];
+              }
+
               const resolved = await Promise.all(
                 stopList
                   .filter((s) => typeof s.name === 'string' && s.name.trim().length > 0)
@@ -497,10 +703,17 @@ export async function handleApiRequest(
                     const qStr = s.country ? `${s.name}, ${s.country}` : s.name!;
                     const geo = await geocodePlacesLive(qStr, body.locale ?? 'en');
                     const matches = geo.candidates.slice(0, 4);
+                    const modeNormalized =
+                      s.suggestedMode === 'driving' ||
+                      s.suggestedMode === 'rail' ||
+                      s.suggestedMode === 'marine'
+                        ? s.suggestedMode
+                        : 'direct';
                     return {
                       rawText: qStr,
                       query: s.name!,
-                      suggestedMode: s.suggestedMode === 'driving' ? 'driving' : 'direct',
+                      suggestedMode: modeNormalized,
+                      suggestedVehicle: s.suggestedVehicle,
                       candidates: matches,
                       ambiguous:
                         matches.length > 1 &&
@@ -516,7 +729,7 @@ export async function handleApiRequest(
                   body: {
                     mode: 'gemini-ai',
                     items: resolved,
-                    uncertainties: parsed.uncertainties ?? [],
+                    uncertainties,
                     notice: 'Extracted via Gemini AI and geocoded for your approval.',
                   },
                 };
